@@ -395,15 +395,16 @@ impl App {
             let ui = &mut ui.new_child(UiBuilder::new().id_salt(("place", i)).max_rect(area).layout(Layout::top_down(Align::Center)));
             let Some(link) = links.get(i) else {
                 ui.label(RichText::new("Add a connection").size(title));
-                let hint = if links.iter().any(|l| is_iphone(l)) || links.is_empty() {
-                    "Join your home Wi-Fi"
+                // Offer whichever kind is missing; with nothing at all, one of each.
+                let (hint, more) = if links.iter().any(|l| phone(l).is_some()) || (links.is_empty() && i > 0) {
+                    ("Join your home Wi-Fi", "Use the Wi-Fi icon in the Windows taskbar.")
                 } else {
-                    "Plug in the iPhone by USB and turn on Personal Hotspot"
+                    ("Plug in a phone by USB and share its internet", "iPhone: turn on Personal Hotspot. It needs iTunes or Apple Devices on this PC.\nAndroid: turn on USB tethering in the hotspot settings.")
                 };
-                ui.label(RichText::new(hint).size(normal).color(soft()));
+                ui.label(RichText::new(hint).size(normal).color(soft())).on_hover_text(more);
                 continue;
             };
-            let name = if is_iphone(link) { "iPhone" } else { &link.name };
+            let name = phone(link).unwrap_or(&link.name);
             let mut on = link.is_enabled();
             ui.add(egui::Label::new(RichText::new(name).size(title)).truncate()).on_hover_text(&link.description);
             let status = if on { format!("{:.1} Mbps", self.speeds[i].1 * 8e-6) } else { "Off".into() };
@@ -767,16 +768,28 @@ fn detail(e: &store::Entry) -> (String, String) {
     }
 }
 
-fn is_iphone(link: &Link) -> bool {
-    link.description.contains("Apple Mobile Device")
+/// What to call a phone sharing its internet by USB; `None` for anything else.
+fn phone(link: &Link) -> Option<&'static str> {
+    let d = link.description.to_ascii_lowercase();
+    if d.contains("apple mobile device") {
+        Some("iPhone")
+    } else if ["remote ndis", "rndis", "usbncm", "usb ncm"].iter().any(|k| d.contains(k)) {
+        Some("Phone") // how Android appears; the maker's name isn't given
+    } else {
+        None
+    }
 }
 
+/// The first phone is raspberry; everything else takes the remaining colours.
 fn colors(links: &[Arc<Link>]) -> Vec<Color32> {
+    let first = links.iter().position(|l| phone(l).is_some());
     let mut others = 0;
-    links.iter().map(|l| {
-        let phone = is_iphone(l);
-        others += !phone as usize;
-        theme::link_color(phone, others.saturating_sub(1))
+    links.iter().enumerate().map(|(i, _)| {
+        if Some(i) == first {
+            return theme::link_color(true, 0);
+        }
+        others += 1;
+        theme::link_color(false, others - 1)
     }).collect()
 }
 
@@ -956,6 +969,23 @@ mod tests {
             }
         });
         (url, body)
+    }
+
+    #[test]
+    fn recognises_phones() {
+        let named = |d: &str| Link::new("Ethernet 3", d, [127, 0, 0, 2].into(), 0);
+        for (description, name) in [
+            ("Apple Mobile Device Ethernet", Some("iPhone")),
+            ("Remote NDIS based Internet Sharing Device", Some("Phone")),
+            ("SAMSUNG Mobile USB Remote NDIS Network Device #2", Some("Phone")),
+            ("UsbNcm Host Device", Some("Phone")),
+            ("Realtek USB FE Family Controller", None),
+            ("Realtek RTL8822CE 802.11ac PCIe Adapter", None),
+        ] {
+            assert_eq!(phone(&named(description)), name, "{description}");
+        }
+        let c = colors(&[named("Wi-Fi"), named("UsbNcm Host Device"), named("Apple Mobile Device Ethernet")]);
+        assert!(c[0] != c[1] && c[1] != c[2] && c[0] != c[2]);
     }
 
     #[test]

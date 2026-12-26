@@ -43,9 +43,9 @@ const SPARE: [Color32; 3] = [LAGOON, Color32::from_rgb(98, 88, 205), Color32::fr
 
 pub const TUBE: f32 = 30.0;
 
-/// Raspberry is always the iPhone; other links take the remaining colours.
-pub fn link_color(is_iphone: bool, nth_other: usize) -> Color32 {
-    if is_iphone { RASPBERRY } else { SPARE[nth_other % SPARE.len()] }
+/// Raspberry is the phone; other links take the remaining colours.
+pub fn link_color(is_phone: bool, nth_other: usize) -> Color32 {
+    if is_phone { RASPBERRY } else { SPARE[nth_other % SPARE.len()] }
 }
 
 pub fn install(ctx: &Context, dark: bool) {
