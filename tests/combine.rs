@@ -188,7 +188,7 @@ fn proxy_forwards_http_and_socks() {
 /// Stops a download part-way, then continues from `pick`ed progress. Every byte
 /// the saved state calls missing is overwritten first, as if never written.
 fn stop_and_resume(name: &str, from_crash: bool) {
-    let body = data(24_000_000);
+    let body = data(48_000_000);
     let url = serve(body.clone(), Mode::Ranges, &[(A, 4.0), (B, 2.0)]);
     let links = [Link::new("A", "", A, 0), Link::new("B", "", B, 0)];
     let dir = std::env::temp_dir().join(format!("netfuse-test-{}-{name}", std::process::id()));
@@ -197,12 +197,20 @@ fn stop_and_resume(name: &str, from_crash: bool) {
         let (url, dir, links, progress) = (url.clone(), dir.clone(), links.clone(), progress.clone());
         std::thread::spawn(move || download(&url, &dir, &links, 4, progress, None))
     };
-    std::thread::sleep(Duration::from_millis(2600));
-    let mid_run = progress.saved.lock().unwrap().clone().unwrap();
+    // Saving waits for the disk, so allow for a slow one.
+    let limit = Instant::now() + Duration::from_secs(30);
+    let mid_run = loop {
+        let saved = progress.saved.lock().unwrap().clone();
+        if let Some(s) = saved.filter(|s| s.done() > 5_000_000) {
+            break s;
+        }
+        assert!(Instant::now() < limit && !job.is_finished(), "no progress was saved in time");
+        std::thread::sleep(Duration::from_millis(20));
+    };
     progress.cancel.store(true, Relaxed);
     assert!(job.join().unwrap().is_err());
     let saved = if from_crash { mid_run } else { progress.saved.lock().unwrap().clone().unwrap() };
-    assert!(saved.done() > 5_000_000 && saved.done() < 24_000_000, "saved {}", saved.done());
+    assert!(saved.done() > 5_000_000 && saved.done() < 48_000_000, "saved {}", saved.done());
     {
         use std::os::windows::fs::FileExt;
         let f = std::fs::OpenOptions::new().write(true).open(&saved.part).unwrap();
