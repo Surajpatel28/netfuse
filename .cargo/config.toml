@@ -1,2 +1,6 @@
 [target.x86_64-pc-windows-gnu]
 rustflags = ["-C", "link-self-contained=yes"]
+
+# Builds the C runtime in, so the app opens on PCs without the Visual C++ package.
+[target.x86_64-pc-windows-msvc]
+rustflags = ["-C", "target-feature=+crt-static"]
