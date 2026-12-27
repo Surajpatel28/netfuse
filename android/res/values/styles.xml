@@ -1,0 +1,12 @@
+<resources>
+    <style name="App" parent="android:Theme.Material.Light.NoActionBar">
+        <item name="android:colorAccent">#0A8EA0</item>
+        <item name="android:windowBackground">@color/ground</item>
+    </style>
+    <style name="App.Dark" parent="android:Theme.Material.NoActionBar">
+        <item name="android:colorAccent">#0A8EA0</item>
+        <item name="android:windowBackground">@color/night</item>
+    </style>
+    <color name="ground">#EEF5F5</color>
+    <color name="night">#113039</color>
+</resources>

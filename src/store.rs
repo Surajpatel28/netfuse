@@ -1,5 +1,5 @@
 //! Settings and the download list, kept in one small file for this user.
-use netfuse::download::Saved;
+use crate::download::Saved;
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -47,6 +47,8 @@ impl Entry {
 #[serde(default)]
 pub struct Store {
     pub dark: bool,
+    /// Show speeds in megabits (Mbps) instead of megabytes (MB/s).
+    pub mbps: bool,
     pub dir: Option<PathBuf>,
     pub entries: Vec<Entry>,
     #[serde(skip)]
@@ -122,6 +124,14 @@ pub fn now() -> u64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs())
 }
 
+/// A speed in bytes per second as a number and its unit.
+pub fn speed(bytes: f64, mbps: bool) -> (String, &'static str) {
+    let (n, unit) = if mbps { (bytes * 8e-6, "Mbps") } else { (bytes / 1e6, "MB/s") };
+    // Megabytes are small numbers, so slow links need the extra digit.
+    let digits = if !mbps && n >= 0.005 && n < 9.995 { 2 } else { 1 };
+    (format!("{n:.digits$}"), unit)
+}
+
 pub fn ago(when: u64) -> String {
     let plural = |n: u64, unit: &str| format!("{n} {unit}{} ago", if n == 1 { "" } else { "s" });
     match now().saturating_sub(when) {
@@ -135,6 +145,15 @@ pub fn ago(when: u64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn speeds_in_both_units() {
+        let show = |b, m| { let (n, u) = speed(b, m); format!("{n} {u}") };
+        assert_eq!(show(5_437_500.0, true), "43.5 Mbps");
+        assert_eq!(show(5_437_500.0, false), "5.44 MB/s");
+        assert_eq!(show(12_500_000.0, false), "12.5 MB/s");
+        assert_eq!(show(0.0, false), "0.0 MB/s");
+    }
 
     #[test]
     fn survives_restart_without_auto_starting() {

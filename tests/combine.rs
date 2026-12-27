@@ -2,6 +2,7 @@
 //! 127.0.0.x act as links; the server limits the speed of each one separately.
 use netfuse::download::{download, Progress};
 use netfuse::links::Link;
+use netfuse::mobile::Manager;
 use netfuse::proxy::Proxy;
 use std::collections::HashMap;
 use std::io::{Read, Write};
@@ -257,4 +258,106 @@ fn refuses_to_resume_a_different_file() {
     assert!(e.to_string().contains("different file"), "{e}");
     assert!(saved.part.exists(), "a failed resume must keep the unfinished file");
     std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// The Android app's queue, on two simulated links.
+struct Phone {
+    m: Arc<Manager>,
+    dir: PathBuf,
+}
+
+impl Phone {
+    fn new(name: &str) -> Self {
+        let dir = std::env::temp_dir().join(format!("netfuse-phone-{}-{name}", std::process::id()));
+        let m = Manager::new(vec![Link::new("Wi-Fi", "", A, 0), Link::new("Mobile data", "", B, 0)], dir.join("state.json"), dir.clone());
+        Self { m, dir }
+    }
+
+    fn see(&self) -> serde_json::Value {
+        serde_json::from_str(&self.m.snapshot()).unwrap()
+    }
+
+    fn done(&self) -> u64 {
+        self.see()["entries"][0]["done"].as_u64().unwrap()
+    }
+
+    fn until(&self, what: &str, test: impl Fn(&serde_json::Value) -> bool) {
+        let limit = Instant::now() + Duration::from_secs(40);
+        while !test(&self.see()) {
+            assert!(Instant::now() < limit, "never got to: {what}; {}", self.see());
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+
+    fn state(&self, want: &str) {
+        self.until(want, |s| s["entries"][0]["state"] == want);
+    }
+
+    fn check(self, body: &[u8]) {
+        self.state("done");
+        let path = self.see()["entries"][0]["path"].as_str().unwrap().to_string();
+        assert!(std::fs::read(path).unwrap() == body, "file contents differ");
+        std::fs::remove_dir_all(&self.dir).unwrap();
+    }
+}
+
+#[test]
+fn phone_pauses_and_resumes() {
+    let body = data(24_000_000);
+    let url = serve(body.clone(), Mode::Ranges, &[(A, 6.0), (B, 6.0)]);
+    let p = Phone::new("pause");
+    p.m.command(r#"{"op":"add","url":"not a link"}"#);
+    assert!(p.see()["message"]["bad"] == true && p.see()["entries"][0].is_null());
+    p.m.command(&format!(r#"{{"op":"add","url":"{url}"}}"#));
+    p.until("some data", |s| s["entries"][0]["done"].as_u64() > Some(5_000_000));
+    p.m.command(r#"{"op":"pause","id":1}"#);
+    p.state("paused");
+    let kept = p.done();
+    assert!(kept > 4_000_000 && kept < 24_000_000, "kept {kept}");
+    p.m.command(r#"{"op":"resume","id":1}"#);
+    p.check(&body);
+}
+
+#[test]
+fn phone_loses_and_regains_links() {
+    let body = data(30_000_000);
+    let url = serve(body.clone(), Mode::Ranges, &[(A, 5.0), (B, 5.0)]);
+    let p = Phone::new("links");
+    p.m.set_network(1, 0); // start on Wi-Fi only, and before even that is up
+    p.m.set_network(0, 0);
+    p.m.command(&format!(r#"{{"op":"add","url":"{url}"}}"#));
+    std::thread::sleep(Duration::from_millis(500));
+    p.m.set_network(0, 1);
+    p.until("some data", |s| s["entries"][0]["done"].as_u64() > Some(3_000_000));
+    let mobile = |p: &Phone| p.see()["links"][1]["bytes"].as_u64().unwrap();
+    assert_eq!(mobile(&p), 0, "used mobile data while it was off");
+    p.m.set_network(1, 1); // mobile joins part-way
+    p.until("mobile helping", |s| s["links"][1]["bytes"].as_u64() > Some(2_000_000));
+    p.m.set_network(1, 0); // and must stop at once when switched off
+    std::thread::sleep(Duration::from_millis(400));
+    let used = mobile(&p);
+    p.m.set_network(0, 0); // no internet at all: wait rather than fail
+    std::thread::sleep(Duration::from_millis(400));
+    let stuck = p.done();
+    std::thread::sleep(Duration::from_millis(1500));
+    assert_eq!(p.done(), stuck);
+    assert_eq!(p.see()["entries"][0]["state"], "active");
+    p.m.set_network(0, 1);
+    p.until("done", |s| s["entries"][0]["state"] == "done");
+    assert_eq!(mobile(&p), used, "used mobile data after it was switched off");
+    p.check(&body);
+}
+
+#[test]
+fn phone_does_not_hang_when_the_server_dies() {
+    // The only working link breaks for good while the other is switched off.
+    let body = data(12_000_000);
+    let url = serve(body, Mode::DropsB, &[(A, 6.0), (B, 6.0)]);
+    let p = Phone::new("dies");
+    p.m.set_network(0, 0);
+    p.m.command(&format!(r#"{{"op":"add","url":"{url}"}}"#));
+    p.state("failed");
+    p.m.command(r#"{"op":"remove","id":1}"#);
+    assert!(std::fs::read_dir(&p.dir).unwrap().flatten().all(|f| f.path().extension().unwrap() != "part"));
+    std::fs::remove_dir_all(&p.dir).unwrap();
 }

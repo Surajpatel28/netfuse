@@ -12,9 +12,38 @@ pub fn err(msg: impl Into<String>) -> io::Error {
     io::Error::other(msg.into())
 }
 
+#[cfg(windows)]
+type Tls = native_tls::TlsStream<TcpStream>;
+#[cfg(not(windows))]
+type Tls = rustls::StreamOwned<rustls::ClientConnection, TcpStream>;
+
+#[cfg(windows)]
+fn encrypt(host: &str, tcp: TcpStream) -> io::Result<Tls> {
+    let tls = native_tls::TlsConnector::new().map_err(io::Error::other)?;
+    tls.connect(host, tcp).map_err(|e| err(format!("TLS: {e}")))
+}
+
+#[cfg(not(windows))]
+fn encrypt(host: &str, mut tcp: TcpStream) -> io::Result<Tls> {
+    use std::sync::{Arc, LazyLock};
+    static CONFIG: LazyLock<Arc<rustls::ClientConfig>> = LazyLock::new(|| {
+        let roots = rustls::RootCertStore { roots: webpki_roots::TLS_SERVER_ROOTS.into() };
+        #[allow(deprecated)] // the suggested one needs a much heavier build
+        let ring = Arc::new(rustls::crypto::ring::default_provider());
+        let config = rustls::ClientConfig::builder_with_provider(ring).with_safe_default_protocol_versions();
+        Arc::new(config.expect("ring supports TLS 1.2 and 1.3").with_root_certificates(roots).with_no_client_auth())
+    });
+    let name = host.trim_matches(['[', ']']).to_string().try_into().map_err(|_| err("bad server name"))?;
+    let mut tls = rustls::ClientConnection::new(CONFIG.clone(), name).map_err(io::Error::other)?;
+    while tls.is_handshaking() {
+        tls.complete_io(&mut tcp).map_err(|e| err(format!("TLS: {e}")))?;
+    }
+    Ok(rustls::StreamOwned::new(tls, tcp))
+}
+
 enum Stream {
     Plain(TcpStream),
-    Tls(Box<native_tls::TlsStream<TcpStream>>),
+    Tls(Box<Tls>),
 }
 
 pub struct Conn {
@@ -63,8 +92,7 @@ impl Conn {
         tcp.set_read_timeout(Some(TIMEOUT))?;
         tcp.set_write_timeout(Some(TIMEOUT))?;
         let stream = if url.scheme() == "https" {
-            let tls = native_tls::TlsConnector::new().map_err(io::Error::other)?;
-            Stream::Tls(Box::new(tls.connect(host, tcp).map_err(|e| err(format!("TLS: {e}")))?))
+            Stream::Tls(Box::new(encrypt(host, tcp)?))
         } else {
             Stream::Plain(tcp)
         };

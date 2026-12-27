@@ -9,8 +9,6 @@ use crate::links::Link;
 use std::collections::VecDeque;
 use std::fs::{File, OpenOptions};
 use std::io::{self, Read, Write};
-use std::os::windows::fs::FileExt;
-use std::os::windows::io::AsRawHandle;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering::Relaxed};
 use std::sync::{Arc, Mutex};
@@ -80,6 +78,11 @@ struct Job {
     progress: Arc<Progress>,
     fatal: Mutex<Option<io::Error>>,
     last_error: Mutex<Option<String>>,
+    /// Threads still downloading, and how many of those wait for a lost link.
+    working: AtomicUsize,
+    waiting: AtomicUsize,
+    /// Some thread gave up, so waiting for a lost link may be pointless.
+    gave_up: AtomicBool,
 }
 
 impl Job {
@@ -154,13 +157,13 @@ pub fn download(url: &str, dir: &Path, links: &[Arc<Link>], per_link: usize, pro
         return Err(err("only http and https links are supported"));
     }
     let links: Vec<_> = links.iter().filter(|l| l.is_enabled()).cloned().collect();
-    if links.is_empty() {
-        return Err(err("no internet connection is selected"));
+    if !links.iter().any(|l| l.is_online()) {
+        return Err(err("no internet connection is on"));
     }
 
     // Ask for one byte: a 206 reply proves the server allows split downloads.
     let mut probe = Err(err("no connection worked"));
-    for link in &links {
+    for link in links.iter().filter(|l| l.is_online()) {
         probe = get_following(link, &url, Some((0, 0))).map(|r| (r, link.clone()));
         if probe.is_ok() {
             break;
@@ -222,9 +225,12 @@ pub fn download(url: &str, dir: &Path, links: &[Arc<Link>], per_link: usize, pro
         (part, name)
     };
     // Mark as downloaded from the internet so Windows' safety checks still apply.
-    let mut zone = part.clone().into_os_string();
-    zone.push(":Zone.Identifier");
-    let _ = std::fs::write(zone, "[ZoneTransfer]\r\nZoneId=3\r\n");
+    #[cfg(windows)]
+    {
+        let mut zone = part.clone().into_os_string();
+        zone.push(":Zone.Identifier");
+        let _ = std::fs::write(zone, "[ZoneTransfer]\r\nZoneId=3\r\n");
+    }
     finish(&part, dir, &name)
 }
 
@@ -254,21 +260,23 @@ fn split(url: Url, saved: Saved, file: File, links: &[Arc<Link>], per_link: usiz
         progress: progress.clone(),
         fatal: Mutex::new(None),
         last_error: Mutex::new(None),
+        working: AtomicUsize::new(links.len() * per_link),
+        waiting: AtomicUsize::new(0),
+        gave_up: AtomicBool::new(false),
     };
     let alive: Vec<_> = links.iter().map(|_| AtomicUsize::new(per_link)).collect();
-    let working = AtomicUsize::new(links.len() * per_link);
     std::thread::scope(|s| {
         for (link, alive) in links.iter().zip(&alive) {
             for _ in 0..per_link {
                 s.spawn(|| {
                     worker(&job, link, alive);
-                    working.fetch_sub(1, Relaxed);
+                    job.working.fetch_sub(1, Relaxed);
                 });
             }
         }
         s.spawn(|| {
             let mut next = Instant::now() + SAVE_EVERY;
-            while working.load(Relaxed) > 0 && !job.stopped() {
+            while job.working.load(Relaxed) > 0 && !job.stopped() {
                 if Instant::now() >= next {
                     job.save(&saved);
                     next = Instant::now() + SAVE_EVERY;
@@ -296,6 +304,19 @@ fn worker(job: &Job, link: &Link, alive: &AtomicUsize) {
     let mut buf = vec![0u8; BUF];
     let mut failures = 0;
     while !job.stopped() {
+        if !link.is_online() {
+            (conn, failures) = (None, 0);
+            job.waiting.fetch_add(1, Relaxed);
+            while !link.is_online() && !job.stopped() {
+                // Everyone else has given up on the server: this link won't help.
+                if job.gave_up.load(Relaxed) && job.waiting.load(Relaxed) >= job.working.load(Relaxed) {
+                    return;
+                }
+                std::thread::sleep(Duration::from_millis(100));
+            }
+            job.waiting.fetch_sub(1, Relaxed);
+            continue;
+        }
         let Some(span) = job.take() else {
             std::thread::sleep(Duration::from_millis(20));
             continue;
@@ -309,9 +330,13 @@ fn worker(job: &Job, link: &Link, alive: &AtomicUsize) {
         }
         if let Err(e) = result {
             conn = None;
+            if !link.is_online() {
+                continue;
+            }
             *job.last_error.lock().unwrap() = Some(format!("{}: {e}", link.name));
             failures += 1;
             if failures >= MAX_FAILURES {
+                job.gave_up.store(true, Relaxed);
                 break;
             }
             // The server may be limiting connections. Drop this one if the link has others.
@@ -362,6 +387,9 @@ fn fetch(job: &Job, link: &Link, span: &Shared, conn: &mut Option<(Conn, Url)>, 
     loop {
         if job.progress.cancel.load(Relaxed) {
             return Ok(());
+        }
+        if !link.is_online() {
+            return Err(err("the connection was switched off"));
         }
         let want = ((asked - received) as usize).min(buf.len());
         let n = c.read(&mut buf[..want])?;
@@ -426,7 +454,11 @@ fn single(conn: Conn, head: &Head, mut file: File, link: &Link, progress: &Progr
 
 fn write_at(file: &File, mut data: &[u8], mut at: u64) -> io::Result<()> {
     while !data.is_empty() {
-        match file.seek_write(data, at)? {
+        #[cfg(windows)]
+        let n = std::os::windows::fs::FileExt::seek_write(file, data, at)?;
+        #[cfg(unix)]
+        let n = std::os::unix::fs::FileExt::write_at(file, data, at)?;
+        match n {
             0 => return Err(io::ErrorKind::WriteZero.into()),
             n => {
                 data = &data[n..];
@@ -437,8 +469,13 @@ fn write_at(file: &File, mut data: &[u8], mut at: u64) -> io::Result<()> {
     Ok(())
 }
 
+#[cfg(not(windows))]
+fn set_sparse(_: &File) {} // already the default
+
 /// Without this NTFS zero-fills everything before an out-of-order write.
+#[cfg(windows)]
 fn set_sparse(file: &File) {
+    use std::os::windows::io::AsRawHandle;
     use windows_sys::Win32::System::{Ioctl::FSCTL_SET_SPARSE, IO::DeviceIoControl};
     let mut returned = 0;
     // Best effort: filesystems such as exFAT do not support it.

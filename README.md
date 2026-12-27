@@ -2,7 +2,7 @@
 
 # NetFuse
 
-Download one file over two internet connections at once. NetFuse is a small Windows app, written in Rust, that adds your home Wi-Fi and a USB-tethered phone together.
+Download one file over two internet connections at once. On Windows, NetFuse adds your home Wi-Fi and a USB-tethered phone together. On Android, it adds the phone's own Wi-Fi and mobile data. It is written in Rust.
 
 ![NetFuse downloading over an iPhone and Wi-Fi](docs/dark.png)
 
@@ -14,11 +14,14 @@ In a test with a 35 MB file, Wi-Fi alone averaged 25 Mbps, an iPhone alone 22 Mb
 - Pause and resume, even after closing the app.
 - Continue with a fresh link when an old one expires.
 - Download list, speed test, folder choice, and light and dark themes.
+- Speeds in MB/s or Mbps, whichever you prefer.
 - Optional sharing of browser traffic across connections.
 
 ## Install
 
-Download `netfuse.exe` from the [Releases page](https://github.com/Surajpatel28/netfuse/releases) and open it. There is no installer. The app isn't code-signed, so Windows may show a warning the first time.
+**Windows:** download `netfuse.exe` from the [Releases page](https://github.com/Surajpatel28/netfuse/releases) and open it. There is no installer. The app isn't code-signed, so Windows may show a warning the first time.
+
+**Android:** see [below](#android).
 
 ## Use two connections
 
@@ -31,13 +34,25 @@ A PC can only join one Wi-Fi network at a time, so connect the phone by cable.
 
 This uses your phone's mobile data.
 
+## Android
+
+<img src="docs/android.png" width="260" alt="NetFuse on Android, downloading over mobile data and Wi-Fi">
+
+The Android app uses the phone's own Wi-Fi and mobile data together, with no cable. It needs Android 7 or newer.
+
+1. Install `netfuse.apk` from the [Releases page](https://github.com/Surajpatel28/netfuse/releases). Android asks you to allow installs from the app you opened it with.
+2. Turn on both Wi-Fi and mobile data.
+3. Open NetFuse and paste a direct link, or share a link to it from your browser.
+
+Files go to the Downloads folder. Downloads continue when you leave the app. Mobile data is only held while the app is open or downloading, and the switch turns it off at once. Browser sharing and choosing a folder are only in the Windows app.
+
 ## Good to know
 
 - The server has to support partial downloads. If it doesn't, NetFuse uses one connection.
 - Only direct `http` and `https` links work. Links that need a browser login will fail.
 - Browser sharing spreads separate requests across connections, so a single video or browser download won't get faster. It changes the Windows proxy setting while it is on and restores it afterwards. If the app is force-closed, open it again to repair the setting.
 - Links of unfinished downloads are stored unencrypted in `%LOCALAPPDATA%\NetFuse\state.json`. They are removed when the download finishes.
-- IPv4 only.
+- The Windows app uses IPv4 only.
 
 ## Command line
 
@@ -55,6 +70,13 @@ With [Rust](https://rustup.rs) and the Visual Studio C++ Build Tools:
 ```
 cargo build --release
 cargo test --release
+```
+
+For Android, install a JDK 17 and the Android SDK (platform 35, build tools 35.0.1, NDK), add the Rust targets and run:
+
+```
+rustup target add aarch64-linux-android armv7-linux-androideabi x86_64-linux-android
+bash android/build.sh
 ```
 
 The tests simulate two connections on your own PC and don't need the internet.

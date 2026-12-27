@@ -279,6 +279,35 @@ fn sized_button(ui: &mut Ui, text: &str, size: Vec2, solid: bool) -> Response {
     r.on_hover_cursor(if enabled { CursorIcon::PointingHand } else { CursorIcon::Default })
 }
 
+/// Two options side by side; `second` says whether the right one is chosen.
+pub fn choice(ui: &mut Ui, options: [&str; 2], second: &mut bool) -> bool {
+    const HALF: Vec2 = vec2(58.0, 28.0);
+    let (rect, _) = ui.allocate_exact_size(vec2(HALF.x * 2.0, HALF.y), Sense::hover());
+    ui.painter().rect_filled(rect, 14.0, shine(150.0));
+    let mut changed = false;
+    for (i, text) in options.into_iter().enumerate() {
+        let half = Rect::from_min_size(rect.min + vec2(HALF.x * i as f32, 0.0), HALF);
+        let r = ui.interact(half, ui.scope_id().with(("choice", text)), Sense::click());
+        #[cfg(test)]
+        ui.data_mut(|d| d.insert_temp(Id::unique(("hit", text)), half));
+        let this = i == 1;
+        if r.clicked() && *second != this {
+            *second = this;
+            changed = true;
+        }
+        let on = *second == this;
+        r.widget_info(|| WidgetInfo::selected(Role::RadioButton, true, on, text));
+        if on {
+            ui.painter().rect_filled(half, 14.0, LAGOON);
+        }
+        let color = if on { Color32::WHITE } else if r.hovered() { ink() } else { soft() };
+        ui.painter().text(half.center(), Align2::CENTER_CENTER, text, FontId::proportional(14.0), color);
+        focus_ring(ui.painter(), half, 14.0, &r);
+        r.on_hover_cursor(CursorIcon::PointingHand);
+    }
+    changed
+}
+
 fn focus_ring(p: &Painter, rect: Rect, radius: f32, r: &Response) {
     if r.has_focus() {
         p.rect_stroke(rect.expand(3.0), radius + 3.0, Stroke::new(2.0, ink()), StrokeKind::Outside);

@@ -1,5 +1,4 @@
 #![windows_subsystem = "windows"]
-mod store;
 mod theme;
 use eframe::egui::{self, pos2, vec2, Align, Color32, Layout, Rect, RichText, UiBuilder};
 use netfuse::{download, links, links::Link, proxy, speedtest, sysproxy};
@@ -8,7 +7,7 @@ use std::sync::atomic::Ordering::Relaxed;
 use std::sync::{mpsc, Arc, RwLock};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
-use store::{Status, Store};
+use netfuse::store::{self, Status, Store};
 use theme::{alert, ink, soft, Glyph};
 
 /// Below this width the link box gets a line to itself.
@@ -64,7 +63,8 @@ struct App {
     boost: Option<proxy::Proxy>,
     picking: Option<mpsc::Receiver<Option<PathBuf>>>,
     testing: Option<JoinHandle<std::io::Result<speedtest::Outcome>>>,
-    tested: Option<Vec<String>>,
+    /// Speed in bytes/s and data used.
+    tested: Option<(f64, u64)>,
     window: Option<isize>,
 }
 
@@ -178,7 +178,7 @@ impl App {
             self.tested = match self.testing.take().unwrap().join() {
                 Ok(Ok(r)) => {
                     let sum: f64 = r.links.iter().map(|l| l.1).sum();
-                    Some(vec![format!("Tested at {sum:.0} Mbps"), format!("Used {}", size(r.used as f64))])
+                    Some((sum * 1.25e5, r.used))
                 }
                 Ok(Err(e)) => {
                     self.message = Some((true, format!("Speed test failed: {e}")));
@@ -315,9 +315,9 @@ impl App {
         self.pump();
     }
 
-    fn total_mbps(&self) -> f32 {
+    fn total_speed(&self) -> f32 {
         let links = self.links.read().unwrap();
-        links.iter().zip(&self.speeds).filter(|(l, _)| l.is_enabled()).map(|(_, s)| s.1 * 8e-6).sum::<f64>() as f32
+        links.iter().zip(&self.speeds).filter(|(l, _)| l.is_enabled()).map(|(_, s)| s.1).sum::<f64>() as f32
     }
 
     fn set_boost(&mut self, on: bool) {
@@ -340,6 +340,17 @@ impl App {
             let _ = tx.send(rfd::FileDialog::new().set_title("Save downloads to").set_directory(start).pick_folder());
         });
         self.picking = Some(rx);
+    }
+
+    fn speed(&self, bytes: f64) -> String {
+        let (n, unit) = store::speed(bytes, self.store.mbps);
+        format!("{n} {unit}")
+    }
+
+    fn pick_unit(&mut self, ui: &mut egui::Ui) {
+        if theme::choice(ui, ["MB/s", "Mbps"], &mut self.store.mbps) {
+            self.persist();
+        }
     }
 
     fn start_test(&mut self) {
@@ -407,7 +418,7 @@ impl App {
             let name = phone(link).unwrap_or(&link.name);
             let mut on = link.is_enabled();
             ui.add(egui::Label::new(RichText::new(name).size(title)).truncate()).on_hover_text(&link.description);
-            let status = if on { format!("{:.1} Mbps", self.speeds[i].1 * 8e-6) } else { "Off".into() };
+            let status = if on { self.speed(self.speeds[i].1) } else { "Off".into() };
             ui.label(RichText::new(status).size(normal).color(soft()));
             ui.add_space(6.0);
             if theme::valve(ui, &mut on, colors[i], name).changed() {
@@ -416,11 +427,12 @@ impl App {
         }
 
         // The total sits between the arms, or beside the outlet when they fill the row.
-        let total = ui.ctx().animate_value_with_time(egui::Id::unique("total"), self.total_mbps(), 0.35);
+        let total = ui.ctx().animate_value_with_time(egui::Id::unique("total"), self.total_speed(), 0.35);
+        let (total, unit) = store::speed(total as f64, self.store.mbps);
         let center = if places == 2 { hero.center_top() + vec2(0.0, 40.0 * scale) } else { pos2(hero.center().x + 190.0, hero.bottom() - 150.0) };
-        ui.painter().text(center, egui::Align2::CENTER_CENTER, format!("{total:.1}"), egui::FontId::proportional(64.0 * scale), ink());
+        ui.painter().text(center, egui::Align2::CENTER_CENTER, total, egui::FontId::proportional(64.0 * scale), ink());
         let active = links.iter().filter(|l| l.is_enabled()).count();
-        let unit = if active > 1 { "Mbps together" } else { "Mbps" };
+        let unit = if active > 1 { format!("{unit} together") } else { unit.into() };
         ui.painter().text(center + vec2(0.0, 44.0 * scale), egui::Align2::CENTER_CENTER, unit, egui::FontId::proportional(normal), soft());
 
         let area = Rect::from_center_size(center + vec2(0.0, 44.0 * scale + 58.0), vec2(150.0, 80.0));
@@ -432,7 +444,8 @@ impl App {
         if ui.add_enabled_ui(ready, |ui| theme::small(ui, label)).inner.on_hover_text(hint).clicked() {
             self.start_test();
         }
-        for line in self.tested.iter().flatten() {
+        let tested = self.tested.map(|(speed, used)| [format!("Tested at {}", self.speed(speed)), format!("Used {}", size(used as f64))]);
+        for line in tested.iter().flatten() {
             ui.label(RichText::new(line).size(13.5).color(soft()));
         }
     }
@@ -543,6 +556,7 @@ impl App {
     }
 
     fn draw_settings(&mut self, ui: &mut egui::Ui) {
+        let narrow = ui.available_width() < ONE_ROW;
         ui.horizontal(|ui| {
             let mut on = self.boost.is_some();
             let hint = "Shares websites and apps between them. Uses the Windows proxy setting until you switch it off or close NetFuse.";
@@ -562,8 +576,19 @@ impl App {
                     self.persist();
                 }
                 ui.label(RichText::new("Dark").size(15.5));
+                if !narrow {
+                    ui.add_space(12.0);
+                    self.pick_unit(ui);
+                }
             });
         });
+        if narrow {
+            ui.add_space(8.0);
+            ui.horizontal(|ui| {
+                ui.label(RichText::new("Show speed in").size(15.5));
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| self.pick_unit(ui));
+            });
+        }
     }
 
     fn clear_finished(&mut self) {
@@ -999,6 +1024,11 @@ mod tests {
         rig.click("Dark");
         assert!(rig.app.store.dark && Store::load(rig.dir.join("state.json")).dark);
         rig.click("Dark");
+        assert_eq!(rig.app.speed(3_000_000.0), "3.00 MB/s");
+        rig.click("Mbps");
+        assert!(rig.app.speed(3_000_000.0) == "24.0 Mbps" && Store::load(rig.dir.join("state.json")).mbps);
+        rig.click("MB/s");
+        assert!(!rig.app.store.mbps);
         // Only reads the clipboard, so whatever the user copied stays there.
         let copied = clipboard();
         rig.click("Paste");
