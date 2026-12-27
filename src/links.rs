@@ -23,6 +23,8 @@ pub struct Link {
     pub offline: AtomicBool,
     /// Payload bytes NetFuse received through this link.
     pub bytes: AtomicU64,
+    /// The part of `bytes` written into downloaded files, for showing shares.
+    pub kept: AtomicU64,
     /// Open proxy connections.
     pub active: AtomicUsize,
     /// Best recent throughput in bytes/s, used to weight the proxy.
@@ -40,6 +42,7 @@ impl Link {
             enabled: AtomicBool::new(true),
             offline: AtomicBool::new(false),
             bytes: AtomicU64::new(0),
+            kept: AtomicU64::new(0),
             active: AtomicUsize::new(0),
             peak: AtomicU64::new(0),
         })

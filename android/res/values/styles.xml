@@ -1,12 +1,15 @@
 <resources>
+    <!-- Only what Android draws itself. Everything else is in Look.java. -->
     <style name="App" parent="android:Theme.Material.Light.NoActionBar">
-        <item name="android:colorAccent">#0A8EA0</item>
+        <item name="android:colorAccent">#1D1E20</item>
         <item name="android:windowBackground">@color/ground</item>
+        <item name="android:colorBackgroundFloating">#F1F2F3</item>
     </style>
     <style name="App.Dark" parent="android:Theme.Material.NoActionBar">
-        <item name="android:colorAccent">#0A8EA0</item>
+        <item name="android:colorAccent">#F1F1EF</item>
         <item name="android:windowBackground">@color/night</item>
+        <item name="android:colorBackgroundFloating">#292B2E</item>
     </style>
-    <color name="ground">#EEF5F5</color>
-    <color name="night">#113039</color>
+    <color name="ground">#FFFFFF</color>
+    <color name="night">#1D1E20</color>
 </resources>

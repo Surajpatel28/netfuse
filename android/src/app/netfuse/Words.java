@@ -55,7 +55,7 @@ final class Words {
             default:
                 String why = e.optString("why");
                 if (why.contains("expired")) return known ? "Link expired at " + percent(e) : "Link expired";
-                return "Stopped: " + why;
+                return why;
         }
     }
 }

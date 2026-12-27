@@ -116,6 +116,6 @@ public final class DownloadService extends Service {
     private Notification.Builder builder(String channel) {
         Notification.Builder b = Build.VERSION.SDK_INT >= 26 ? new Notification.Builder(this, channel) : new Notification.Builder(this);
         Intent open = new Intent(this, MainActivity.class);
-        return b.setSmallIcon(R.drawable.notify).setColor(Look.LAGOON).setContentIntent(PendingIntent.getActivity(this, 0, open, PendingIntent.FLAG_IMMUTABLE));
+        return b.setSmallIcon(R.drawable.notify).setColor(Look.NOTIFICATION).setContentIntent(PendingIntent.getActivity(this, 0, open, PendingIntent.FLAG_IMMUTABLE));
     }
 }

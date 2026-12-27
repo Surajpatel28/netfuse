@@ -413,6 +413,7 @@ fn fetch(job: &Job, link: &Link, span: &Shared, conn: &mut Option<(Conn, Url)>, 
         }
         span.lock().unwrap().written = at + keep as u64;
         job.progress.done.fetch_add(keep as u64, Relaxed);
+        link.kept.fetch_add(keep as u64, Relaxed);
         if over {
             // Reusable only if the whole reply was read.
             if received == asked && !head.closes() {
@@ -445,6 +446,7 @@ fn single(conn: Conn, head: &Head, mut file: File, link: &Link, progress: &Progr
         done += n as u64;
         link.bytes.fetch_add(n as u64, Relaxed);
         progress.done.store(done, Relaxed);
+        link.kept.fetch_add(n as u64, Relaxed);
     }
     match length {
         Some(n) if n != done => Err(err("the connection closed before the file was complete")),

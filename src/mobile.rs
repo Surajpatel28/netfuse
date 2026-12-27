@@ -3,7 +3,7 @@
 use crate::download::{download, Progress};
 use crate::links::Link;
 use crate::speedtest;
-use crate::store::{Entry, Status, Store};
+use crate::store::{plain, Entry, Got, Status, Store};
 use serde_json::{json, Value};
 use std::io;
 use std::path::PathBuf;
@@ -27,6 +27,9 @@ struct Job {
     stop: Option<Stop>,
     /// Each link's byte count at the start, to tell their shares apart.
     before: Vec<u64>,
+    /// The same for file bytes, and what earlier runs had already saved.
+    kept: Vec<u64>,
+    begun: Option<Got>,
 }
 
 struct State {
@@ -134,13 +137,15 @@ impl Manager {
         }
         let Some(e) = s.store.entries.iter_mut().find(|e| e.status == Status::Waiting) else { return };
         e.set(Status::Active);
-        let (id, url, dir, saved) = (e.id, e.url.clone(), e.dir.clone(), e.saved.clone());
+        let (id, url, dir, saved, begun) = (e.id, e.url.clone(), e.dir.clone(), e.saved.clone(), e.begun());
         let progress = Arc::new(Progress::default());
         s.job = Some(Job {
             id,
             progress: progress.clone(),
             stop: None,
             before: self.links.iter().map(|l| l.bytes.load(Relaxed)).collect(),
+            kept: self.links.iter().map(|l| l.kept.load(Relaxed)).collect(),
+            begun,
         });
         persist(s);
         let me = self.clone();
@@ -159,7 +164,7 @@ impl Manager {
     fn finish(self: &Arc<Self>, result: io::Result<PathBuf>) {
         let mut guard = self.lock();
         let s = &mut *guard;
-        sync(s);
+        sync(s, &self.links);
         let Some(job) = s.job.take() else { return };
         let mut next = true;
         if let Some(e) = s.store.get(job.id) {
@@ -179,14 +184,16 @@ impl Manager {
                 }
                 (_, Some(Stop::Pause)) => {
                     e.done = e.saved.as_ref().map_or(0, |s| s.done());
+                    e.got = e.begun();
                     e.set(Status::Paused);
                     next = false; // pausing should free the connection
                 }
                 (_, Some(Stop::Cancel)) => drop_partial(e),
                 (Err(error), None) => {
                     e.done = e.saved.as_ref().map_or(0, |s| s.done());
+                    e.got = e.begun();
                     e.set(Status::Failed(error.to_string()));
-                    s.message = Some((true, format!("{} stopped: {error}", e.name)));
+                    s.message = Some((true, format!("{} stopped. {}", e.name, plain(&error.to_string()))));
                 }
             }
         }
@@ -219,7 +226,7 @@ impl Manager {
     pub fn snapshot(&self) -> String {
         let mut guard = self.lock();
         let s = &mut *guard;
-        sync(s);
+        sync(s, &self.links);
         if s.job.is_some() && s.stored.elapsed() > Duration::from_secs(3) {
             persist(s);
         }
@@ -232,7 +239,7 @@ impl Manager {
                 Status::Cancelled => ("cancelled", ""),
                 Status::Done => ("done", ""),
             };
-            json!({"id": e.id, "name": e.name, "state": state, "why": why, "total": e.total, "done": e.done,
+            json!({"id": e.id, "name": e.name, "state": state, "why": if why.is_empty() { String::new() } else { plain(why) }, "got": e.got, "total": e.total, "done": e.done,
                 "path": e.path, "when": e.when})
         }).collect();
         let links: Vec<_> = self.links.iter().enumerate().map(|(i, l)| {
@@ -259,7 +266,7 @@ fn is_link(url: &str) -> bool {
 }
 
 /// Copies the running download's progress into the list.
-fn sync(s: &mut State) {
+fn sync(s: &mut State, links: &[Arc<Link>]) {
     let Some(j) = &s.job else { return };
     let Some(e) = s.store.get(j.id) else { return };
     let name = j.progress.name.lock().unwrap();
@@ -270,6 +277,9 @@ fn sync(s: &mut State) {
     let done = j.progress.done.load(Relaxed);
     if total > 0 || done > 0 {
         (e.total, e.done) = (total, done);
+        // The first link is Wi-Fi and the second is mobile data.
+        let new = |i: usize| links.get(i).map_or(0, |l| l.kept.load(Relaxed) - j.kept[i]);
+        e.got = j.begun.map(|b| [b[0] + new(1), b[1] + new(0), 0]);
     }
     if let Some(saved) = j.progress.saved.lock().unwrap().as_ref() {
         e.saved = Some(saved.clone());
@@ -289,6 +299,7 @@ fn drop_partial(e: &mut Entry) {
     }
     if e.status != Status::Done {
         e.done = 0;
+        e.got = None;
         e.set(Status::Cancelled);
     }
 }

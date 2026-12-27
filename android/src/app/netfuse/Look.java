@@ -2,95 +2,128 @@ package app.netfuse;
 
 import android.content.Context;
 import android.content.res.ColorStateList;
-import android.graphics.Color;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
 import android.graphics.drawable.RippleDrawable;
+import android.util.TypedValue;
 import android.view.Gravity;
 import android.view.View;
 import android.widget.Button;
 import android.widget.TextView;
 
-/** Colours and small parts. Matches src/theme.rs. */
+/**
+ * "Quiet utility": every colour, size and font of the app. Matches src/theme.rs.
+ * Amber is always mobile data and blue is always Wi-Fi; nothing else uses them.
+ */
 final class Look {
-    static final int RASPBERRY = 0xFFDE3E76, LAGOON = 0xFF0A8EA0;
-    static final int[] LINK = {LAGOON, RASPBERRY};
+    static final int NOTIFICATION = 0xFF1D1E20;
+    static final float BODY = 15, NOTE = 14, HEADING = 20, SPEED = 60;
+    static final float PANEL_RADIUS = 12, CONTROL_RADIUS = 8;
+    static final float SPEED_BAR = 14, SPEED_BAR_RADIUS = 4, FILE_BAR = 6, FILE_BAR_RADIUS = 3;
+    /** Height of buttons and inputs, and the least size of anything to tap. */
+    static final int TOUCH = 44;
+    static final float SWITCH_WIDTH = 56, SWITCH_HEIGHT = 30;
+    static final int SIDE = 20, GAP = 16;
+    static final long EASE = 200;
 
     final boolean dark;
-    final int ink, soft, alert, top, mist, glass, field;
+    final int ground, surface, control, track, divider, border, ink, soft, off;
+    /** By link: Wi-Fi, then mobile data. */
+    final int[] link;
     final float dp;
-    final Typeface face;
+    final Typeface regular, semibold;
     private final Context context;
 
     Look(Context c, boolean dark) {
         context = c;
         this.dark = dark;
         dp = c.getResources().getDisplayMetrics().density;
-        face = Typeface.createFromAsset(c.getAssets(), "VarelaRound-Regular.ttf");
-        ink = dark ? 0xFFE4F1F2 : 0xFF12343B;
-        soft = dark ? 0xFF9AB8BE : 0xFF46656C;
-        alert = dark ? 0xFFFF96A0 : 0xFFA82434;
-        top = dark ? 0xFF113039 : 0xFFEEF5F5;
-        mist = dark ? 0xFF0A2027 : 0xFFDCE9EA;
-        glass = dark ? 0xFF143842 : 0xFFF3F8F8;
-        field = dark ? 0x50000000 : 0xBEFFFFFF;
+        // Both files have their digits set to one width, so numbers don't jump.
+        regular = Typeface.createFromAsset(c.getAssets(), "InstrumentSans-Regular.ttf");
+        semibold = Typeface.createFromAsset(c.getAssets(), "InstrumentSans-SemiBold.ttf");
+        ground = dark ? 0xFF1D1E20 : 0xFFFFFFFF;
+        surface = dark ? 0xFF292B2E : 0xFFF1F2F3;
+        control = dark ? 0xFF3A3D41 : 0xFFE3E5E7;
+        track = dark ? 0xFF4A4D52 : 0xFFD3D6D9;
+        divider = dark ? 0xFF3A3D41 : 0xFFDADDE0;
+        border = 0xFF7C8086;
+        ink = dark ? 0xFFF1F1EF : 0xFF1D1E20;
+        soft = dark ? 0xFFB9BBBE : 0xFF5A5E63;
+        off = dark ? 0xFF6A6D72 : 0xFF7C8086;
+        link = new int[] {dark ? 0xFF78AEFF : 0xFF1F63D6, dark ? 0xFFFFB65E : 0xFFC46A00};
     }
 
     int px(float n) {
         return Math.round(n * dp);
     }
 
-    /** White light on glass; night glass catches much less of it. */
-    int shine(int alpha) {
-        return Color.argb((int) (alpha * (dark ? 0.28f : 1f)), 255, 255, 255);
+    TextView text(String s, int color) {
+        return style(new TextView(context), s, regular, BODY, color);
     }
 
-    static int fade(int color, float k) {
-        return color & 0xFFFFFF | Math.round(Color.alpha(color) * k) << 24;
+    TextView label(String s) {
+        return style(new TextView(context), s, semibold, BODY, ink);
     }
 
-    static int mix(int a, int b, float t) {
-        return Color.rgb(Math.round(Color.red(a) + (Color.red(b) - Color.red(a)) * t),
-                Math.round(Color.green(a) + (Color.green(b) - Color.green(a)) * t),
-                Math.round(Color.blue(a) + (Color.blue(b) - Color.blue(a)) * t));
+    TextView note(String s) {
+        return style(new TextView(context), s, regular, NOTE, soft);
     }
 
-    TextView text(String s, float size, int color) {
-        TextView v = new TextView(context);
-        style(v, size, color);
-        v.setText(s);
+    TextView heading(String s) {
+        return style(new TextView(context), s, semibold, HEADING, ink);
+    }
+
+    /** Sized in dp: already huge, and it has to share its line with a button. */
+    TextView number(String s) {
+        TextView v = style(new TextView(context), s, semibold, SPEED, ink);
+        v.setTextSize(TypedValue.COMPLEX_UNIT_DIP, SPEED);
         return v;
     }
 
-    void style(TextView v, float size, int color) {
+    <T extends TextView> T style(T v, String s, Typeface face, float size, int color) {
         v.setTypeface(face);
         v.setTextSize(size);
         v.setTextColor(color);
         v.setIncludeFontPadding(false);
+        v.setText(s);
+        return v;
     }
 
-    GradientDrawable round(int color, float radius) {
+    GradientDrawable box(int color, float radius) {
         GradientDrawable d = new GradientDrawable();
         d.setColor(color);
         d.setCornerRadius(radius * dp);
         return d;
     }
 
-    Button button(String s, boolean solid, View.OnClickListener click) {
-        Button b = new Button(context);
-        style(b, solid ? 16 : 15, solid ? (dark ? 0xFF0C262D : Color.WHITE) : ink);
-        b.setText(s);
+    GradientDrawable outlined() {
+        GradientDrawable d = box(0, CONTROL_RADIUS);
+        d.setStroke(Math.max(1, px(1)), border);
+        return d;
+    }
+
+    Button button(String s, boolean primary, View.OnClickListener click) {
+        Button b = style(new Button(context), s, semibold, BODY, primary ? ground : ink);
         b.setAllCaps(false);
         b.setStateListAnimator(null);
         b.setGravity(Gravity.CENTER);
         b.setMinWidth(0);
         b.setMinimumWidth(0);
-        b.setMinHeight(px(48));
-        b.setMinimumHeight(px(48));
-        b.setPadding(px(20), 0, px(20), 0);
-        b.setBackground(new RippleDrawable(ColorStateList.valueOf(0x330A8EA0), round(solid ? ink : shine(dark ? 170 : 215), 24), round(-1, 24)));
+        b.setMinHeight(px(TOUCH));
+        b.setMinimumHeight(px(TOUCH));
+        b.setPadding(px(16), 0, px(16), 0);
+        b.setBackground(new RippleDrawable(ColorStateList.valueOf(0x33808080), box(primary ? ink : control, CONTROL_RADIUS), box(-1, CONTROL_RADIUS)));
         b.setOnClickListener(click);
         return b;
+    }
+
+    static int mix(int a, int b, float t) {
+        int c = 0xFF;
+        for (int shift = 16; shift >= 0; shift -= 8) {
+            int x = a >> shift & 255, y = b >> shift & 255;
+            c = c << 8 | Math.round(x + (y - x) * t);
+        }
+        return c;
     }
 
     static void enable(View v, boolean on) {

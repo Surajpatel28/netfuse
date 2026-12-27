@@ -1,66 +1,97 @@
-//! Visual language: coloured liquid in clear glass, on a pale sea-glass ground.
-//! Each connection owns one colour. Liquid only moves when data does.
+//! "Quiet utility": every colour, size and font of the Windows app, and the few
+//! controls made from them. Android's match is Look.java.
+//! Amber is always the phone and blue is always Wi-Fi; nothing else uses them.
 use eframe::egui::*;
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::sync::Arc;
 
 static DARK: AtomicBool = AtomicBool::new(false);
+static STILL: AtomicBool = AtomicBool::new(false);
 
-fn pick(light: Color32, dark: Color32) -> Color32 {
-    if DARK.load(Relaxed) { dark } else { light }
-}
-
-pub fn ink() -> Color32 {
-    pick(Color32::from_rgb(18, 52, 59), Color32::from_rgb(228, 241, 242))
-}
-pub fn soft() -> Color32 {
-    pick(Color32::from_rgb(70, 101, 108), Color32::from_rgb(154, 184, 190))
-}
-pub fn alert() -> Color32 {
-    pick(Color32::from_rgb(168, 36, 52), Color32::from_rgb(255, 150, 160))
-}
-/// Lower edge of the ground, and what liquid is thinned with.
-fn mist() -> Color32 {
-    pick(Color32::from_rgb(220, 233, 234), Color32::from_rgb(10, 32, 39))
-}
-fn ground_top() -> Color32 {
-    pick(Color32::from_rgb(238, 245, 245), Color32::from_rgb(17, 48, 57))
-}
-fn tank_glass() -> Color32 {
-    pick(Color32::from_rgb(243, 248, 248), Color32::from_rgb(20, 56, 66))
-}
-/// White light on glass; night glass catches much less of it.
-fn shine(alpha: f32) -> Color32 {
-    Color32::from_white_alpha((alpha * if DARK.load(Relaxed) { 0.28 } else { 1.0 }) as u8)
-}
-pub fn field() -> Color32 {
-    pick(Color32::from_white_alpha(190), Color32::from_black_alpha(80))
+macro_rules! colors {
+    ($($(#[$doc:meta])* $name:ident $light:literal $dark:literal;)*) => {$(
+        $(#[$doc])*
+        pub fn $name() -> Color32 {
+            let c: u32 = if DARK.load(Relaxed) { $dark } else { $light };
+            Color32::from_rgb((c >> 16) as u8, (c >> 8) as u8, c as u8)
+        }
+    )*};
 }
 
-const RASPBERRY: Color32 = Color32::from_rgb(222, 62, 118);
-const LAGOON: Color32 = Color32::from_rgb(10, 142, 160);
-const SPARE: [Color32; 3] = [LAGOON, Color32::from_rgb(98, 88, 205), Color32::from_rgb(214, 134, 20)];
+colors! {
+    // name    light     dark
+    ground     0xFFFFFF  0x1D1E20;
+    surface    0xF1F2F3  0x292B2E;
+    /// Secondary buttons and the empty speed bar.
+    control    0xE3E5E7  0x3A3D41;
+    /// The chosen segment and the empty progress track.
+    track      0xD3D6D9  0x4A4D52;
+    divider    0xDADDE0  0x3A3D41;
+    border     0x7C8086  0x7C8086;
+    ink        0x1D1E20  0xF1F1EF;
+    soft       0x5A5E63  0xB9BBBE;
+    phone      0xC46A00  0xFFB65E;
+    wifi       0x1F63D6  0x78AEFF;
+    switch_off 0x7C8086  0x6A6D72;
+}
 
-pub const TUBE: f32 = 30.0;
+pub const BODY: f32 = 15.0;
+pub const NOTE: f32 = 14.0;
+pub const HEADING: f32 = 20.0;
+pub const SPEED: f32 = 52.0;
 
-/// Raspberry is the phone; other links take the remaining colours.
-pub fn link_color(is_phone: bool, nth_other: usize) -> Color32 {
-    if is_phone { RASPBERRY } else { SPARE[nth_other % SPARE.len()] }
+pub const PANEL_RADIUS: f32 = 12.0;
+pub const CONTROL_RADIUS: f32 = 8.0;
+pub const SPEED_BAR: (f32, f32) = (14.0, 4.0); // height, radius
+pub const FILE_BAR: (f32, f32) = (6.0, 3.0);
+/// Height of buttons and inputs, and the least size of anything clickable.
+pub const TOUCH: f32 = 44.0;
+pub const SWITCH: Vec2 = vec2(56.0, 30.0);
+pub const ROW: f32 = 60.0;
+const EASE: f32 = 0.2; // seconds
+
+pub fn regular(size: f32) -> FontId {
+    FontId::proportional(size)
+}
+
+pub fn semibold(size: f32) -> FontId {
+    FontId::new(size, FontFamily::Name("semibold".into()))
+}
+
+pub fn text(s: impl Into<String>) -> RichText {
+    RichText::new(s).font(regular(BODY)).color(ink())
+}
+
+pub fn label(s: impl Into<String>) -> RichText {
+    RichText::new(s).font(semibold(BODY)).color(ink())
+}
+
+pub fn note(s: impl Into<String>) -> RichText {
+    RichText::new(s).font(regular(NOTE)).color(soft())
 }
 
 pub fn install(ctx: &Context, dark: bool) {
+    STILL.store(!motion_allowed(), Relaxed);
     let mut fonts = FontDefinitions::default();
-    let varela = FontData::from_static(include_bytes!("../assets/VarelaRound-Regular.ttf"));
-    fonts.font_data.insert("varela".into(), Arc::new(varela));
-    fonts.families.get_mut(&FontFamily::Proportional).unwrap().insert(0, "varela".into());
+    let fallback = fonts.families[&FontFamily::Proportional].clone();
+    // Both files have their digits set to one width, so numbers don't jump.
+    for (name, family, bytes) in [
+        ("sans", FontFamily::Proportional, &include_bytes!("../assets/InstrumentSans-Regular.ttf")[..]),
+        ("sans-semibold", FontFamily::Name("semibold".into()), &include_bytes!("../assets/InstrumentSans-SemiBold.ttf")[..]),
+    ] {
+        fonts.font_data.insert(name.into(), Arc::new(FontData::from_static(bytes)));
+        let mut list = vec![name.to_string()];
+        list.extend(fallback.iter().cloned());
+        fonts.families.insert(family, list);
+    }
     ctx.set_fonts(fonts);
     ctx.all_styles_mut(|s| {
-        s.visuals.selection.bg_fill = LAGOON.gamma_multiply(0.35);
-        s.visuals.selection.stroke = Stroke::new(1.5, LAGOON);
-        s.visuals.window_corner_radius = CornerRadius::same(10);
-        s.spacing.item_spacing = vec2(10.0, 4.0);
+        s.interaction.selectable_labels = false;
+        s.spacing.item_spacing = vec2(12.0, 0.0);
+        s.spacing.button_padding = vec2(12.0, 12.0);
+        s.spacing.interact_size.y = TOUCH;
         for (_, font) in s.text_styles.iter_mut() {
-            font.size = 15.0;
+            *font = regular(BODY);
         }
     });
     set_dark(ctx, dark);
@@ -69,290 +100,170 @@ pub fn install(ctx: &Context, dark: bool) {
 pub fn set_dark(ctx: &Context, dark: bool) {
     DARK.store(dark, Relaxed);
     ctx.set_theme(if dark { Theme::Dark } else { Theme::Light });
-    ctx.all_styles_mut(|s| s.visuals.override_text_color = Some(ink()));
+    ctx.all_styles_mut(|s| {
+        let v = &mut s.visuals;
+        v.override_text_color = Some(ink());
+        v.panel_fill = ground();
+        v.window_fill = surface();
+        v.window_stroke = Stroke::new(1.0, border());
+        v.window_shadow = Shadow::NONE;
+        v.popup_shadow = Shadow::NONE;
+        v.menu_corner_radius = CornerRadius::same(CONTROL_RADIUS as u8);
+        v.selection.bg_fill = track();
+        v.selection.stroke = Stroke::new(1.0, ink());
+        for w in [&mut v.widgets.inactive, &mut v.widgets.hovered, &mut v.widgets.active, &mut v.widgets.open] {
+            w.bg_fill = control();
+            w.weak_bg_fill = control();
+            w.bg_stroke = Stroke::NONE;
+            w.fg_stroke = Stroke::new(1.0, ink());
+            w.corner_radius = CornerRadius::same(6);
+            w.expansion = 0.0;
+        }
+        v.widgets.active.bg_stroke = Stroke::new(2.0, ink()); // also the focused menu item
+    });
 }
 
 /// False when the user has turned animations off in Windows.
-pub fn motion_allowed() -> bool {
+fn motion_allowed() -> bool {
     use windows_sys::Win32::UI::WindowsAndMessaging::{SystemParametersInfoW, SPI_GETCLIENTAREAANIMATION};
     let mut on: i32 = 1;
     unsafe { SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION, 0, (&mut on as *mut i32).cast(), 0) };
     on != 0
 }
 
-pub fn background(p: &Painter, rect: Rect) {
-    let mut m = Mesh::default();
-    let (top, low) = (ground_top(), mist());
-    for (pos, c) in [(rect.left_top(), top), (rect.right_top(), top), (rect.left_bottom(), low), (rect.right_bottom(), low)] {
-        m.colored_vertex(pos, c);
-    }
-    m.add_triangle(0, 1, 2);
-    m.add_triangle(1, 2, 3);
-    p.add(Shape::mesh(m));
+fn ease(ctx: &Context, id: Id, value: f32) -> f32 {
+    ctx.animate_value_with_time(id, value, if STILL.load(Relaxed) { 0.0 } else { EASE })
 }
 
-/// Coloured light falling through a tube onto the ground behind it.
-pub fn glow(p: &Painter, center: Pos2, radius: f32, color: Color32) {
-    const STEPS: u32 = 40;
-    const RINGS: u32 = 8;
-    let mut m = Mesh::default();
-    m.colored_vertex(center, color);
-    for ring in 1..=RINGS {
-        let t = ring as f32 / RINGS as f32;
-        let c = color.gamma_multiply(1.0 - t * t * (3.0 - 2.0 * t));
-        for i in 0..STEPS {
-            m.colored_vertex(center + Vec2::angled(i as f32 / STEPS as f32 * std::f32::consts::TAU) * radius * t, c);
+/// A flat bar. Each part is a colour and its share of the whole width.
+pub fn bar(ui: &Ui, rect: Rect, id: Id, radius: f32, empty: Color32, parts: &[(Color32, f32)]) {
+    let p = ui.painter();
+    p.rect_filled(rect, radius, empty);
+    let ends: Vec<f32> = parts.iter().enumerate().scan(0.0, |x, (i, part)| {
+        *x += ease(ui.ctx(), id.with(i), part.1);
+        Some(rect.left() + rect.width() * x.min(1.0))
+    }).collect();
+    let last = ends.last().copied().unwrap_or(rect.left());
+    let mut from = rect.left();
+    for (&(color, _), &to) in parts.iter().zip(&ends) {
+        if to - from > 0.05 {
+            let r = radius as u8;
+            let (left, right) = (if from == rect.left() { r } else { 0 }, if to >= last - 0.05 { r } else { 0 });
+            let piece = Rect::from_x_y_ranges(from..=to, rect.y_range());
+            p.rect_filled(piece, CornerRadius { nw: left, sw: left, ne: right, se: right }, color);
         }
+        from = to;
     }
-    let at = |ring: u32, i: u32| 1 + (ring - 1) * STEPS + i % STEPS;
-    for i in 0..STEPS {
-        m.add_triangle(0, at(1, i), at(1, i + 1));
-        for r in 1..RINGS {
-            m.add_triangle(at(r, i), at(r + 1, i), at(r + 1, i + 1));
-            m.add_triangle(at(r, i), at(r + 1, i + 1), at(r, i + 1));
-        }
-    }
-    p.add(Shape::mesh(m));
 }
 
-/// An S-shaped run that leaves and arrives vertically, then drops `tail` more.
-pub fn tube_path(from: Pos2, to: Pos2, tail: f32) -> Vec<Pos2> {
-    let bend = vec2(0.0, (to.y - from.y) * 0.62);
-    let curve = epaint::CubicBezierShape::from_points_stroke(
-        [from, from + bend, to - bend, to],
-        false,
-        Color32::TRANSPARENT,
-        Stroke::NONE,
-    );
-    let mut path: Vec<Pos2> = (0..=56).map(|i| curve.sample(i as f32 / 56.0)).collect();
-    path.push(to + vec2(0.0, tail));
-    path
+/// Remembers where a control was drawn, for the tests to click.
+fn mark(_ui: &Ui, _label: &str, _rect: Rect) {
+    #[cfg(test)]
+    _ui.data_mut(|d| d.insert_temp(Id::unique(("hit", _label)), _rect));
 }
 
-fn sides(path: &[Pos2], width: f32) -> (Vec<Pos2>, Vec<Pos2>) {
-    (0..path.len())
-        .map(|i| {
-            let d = (path[(i + 1).min(path.len() - 1)] - path[i.saturating_sub(1)]).normalized();
-            let n = vec2(-d.y, d.x) * width / 2.0;
-            (path[i] + n, path[i] - n)
-        })
-        .unzip()
-}
-
-fn ribbon(p: &Painter, path: &[Pos2], width: f32, color: impl Fn(f32) -> Color32) {
-    let (a, b) = sides(path, width);
-    let mut m = Mesh::default();
-    for i in 0..path.len() {
-        let c = color(i as f32 / (path.len() - 1) as f32);
-        m.colored_vertex(a[i], c);
-        m.colored_vertex(b[i], c);
+fn focus(ui: &Ui, rect: Rect, radius: f32, r: &Response) {
+    if r.gained_focus() {
+        r.scroll_to_me(None);
     }
-    for i in 0..path.len() as u32 - 1 {
-        m.add_triangle(i * 2, i * 2 + 1, i * 2 + 2);
-        m.add_triangle(i * 2 + 1, i * 2 + 2, i * 2 + 3);
+    if r.has_focus() {
+        ui.painter().rect_stroke(rect.expand(2.0), radius + 2.0, Stroke::new(2.0, ink()), StrokeKind::Outside);
     }
-    p.add(Shape::mesh(m));
 }
 
-/// One glass tube. `fill` is 0 when dry and 1 when full; `phase` moves the liquid.
-pub fn tube(p: &Painter, path: &[Pos2], color: Color32, fill: f32, phase: f32, faint: bool) {
-    let k = if faint { 0.4 } else { 1.0 };
-    ribbon(p, path, TUBE, |_| shine(120.0 * k));
-    if fill > 0.01 {
-        let width = 4.0 + (TUBE - 10.0) * fill.min(1.0);
-        let shade = |t: f32| {
-            let crest = (t * 20.0 - phase).sin().max(0.0).powi(3);
-            color.lerp_to_gamma(Color32::WHITE, 0.10 + 0.32 * crest)
-        };
-        ribbon(p, path, width, shade);
-        // Anti-aliased edges, since a bare mesh has hard ones.
-        let (a, b) = sides(path, width);
-        p.add(Shape::line(a, Stroke::new(1.5, color)));
-        p.add(Shape::line(b, Stroke::new(1.5, color)));
-    }
-    let (a, b) = sides(path, TUBE);
-    let wall = ink().gamma_multiply(0.20 * k);
-    p.add(Shape::line(a, Stroke::new(1.2, wall)));
-    p.add(Shape::line(b, Stroke::new(1.2, wall)));
-    // The long highlight that makes it read as glass.
-    let (glint, _) = sides(path, TUBE - 9.0);
-    p.add(Shape::line(glint, Stroke::new(2.0, shine(190.0 * k))));
-}
-
-/// The tank. `parts` holds each link's colour and share of the liquid.
-pub fn tank(p: &Painter, rect: Rect, level: f32, parts: &[(Color32, f32)], phase: Option<f32>) {
-    const R: f32 = 24.0;
-    p.add(Shadow { offset: [0, 10], blur: 30, spread: 0, color: Color32::from_black_alpha(34) }.as_shape(rect, R));
-    p.rect_filled(rect, R, tank_glass());
-    if level > 0.0 && !parts.is_empty() {
-        let inner = rect.shrink(3.0);
-        let r = R - 3.0;
-        // How far the rounded corner cuts in at this x.
-        let cut = |x: f32| {
-            let d = (r - (x - inner.left()).min(inner.right() - x)).clamp(0.0, r);
-            r - (r * r - d * d).sqrt()
-        };
-        let surface = inner.bottom() - inner.height() * level.clamp(0.0, 1.0);
-        let mut m = Mesh::default();
-        let mut crest = vec![];
-        let count = (inner.width() / 4.0).ceil() as u32;
-        for i in 0..=count {
-            let t = i as f32 / count as f32;
-            let x = inner.left() + inner.width() * t;
-            let wave = phase.map_or(0.0, |ph| (x * 0.025 + ph).sin() * 2.5 + (x * 0.011 - ph * 0.7).sin() * 1.5);
-            let bottom = inner.bottom() - cut(x);
-            let top = (surface + wave).clamp(inner.top() + cut(x), bottom);
-            let c = blend(parts, t);
-            // Pale enough that ink text on top always stays readable.
-            m.colored_vertex(pos2(x, top), mist().lerp_to_gamma(c, 0.34));
-            m.colored_vertex(pos2(x, bottom), mist().lerp_to_gamma(c, 0.50));
-            crest.push(pos2(x, top));
-        }
-        for i in 0..count {
-            m.add_triangle(i * 2, i * 2 + 1, i * 2 + 2);
-            m.add_triangle(i * 2 + 1, i * 2 + 2, i * 2 + 3);
-        }
-        p.add(Shape::mesh(m));
-        p.add(Shape::line(crest, Stroke::new(1.5, shine(200.0))));
-    }
-    p.rect_stroke(rect, R, Stroke::new(1.2, ink().gamma_multiply(0.20)), StrokeKind::Inside);
-    p.rect_stroke(rect.shrink(2.5), R - 2.5, Stroke::new(1.8, shine(210.0)), StrokeKind::Inside);
-}
-
-/// Colour at `t` across the tank, with a soft border between neighbours.
-fn blend(parts: &[(Color32, f32)], t: f32) -> Color32 {
-    let mut edge = 0.0;
-    let mut color = parts[0].0;
-    for pair in parts.windows(2) {
-        edge += pair[0].1;
-        color = color.lerp_to_gamma(pair[1].0, ((t - edge) / 0.16 + 0.5).clamp(0.0, 1.0));
-    }
-    color
-}
-
-pub fn valve(ui: &mut Ui, on: &mut bool, color: Color32, label: &str) -> Response {
-    let (rect, mut r) = ui.allocate_exact_size(vec2(52.0, 28.0), Sense::click());
+pub fn switch(ui: &mut Ui, on: &mut bool, color: Color32, name: &str) -> Response {
+    let (area, mut r) = ui.allocate_exact_size(vec2(SWITCH.x, TOUCH), Sense::click());
     if r.clicked() {
         *on = !*on;
         r.mark_changed();
     }
-    #[cfg(test)]
-    ui.data_mut(|d| d.insert_temp(Id::unique(("hit", label)), rect));
-    r.widget_info(|| WidgetInfo::selected(Role::CheckBox, ui.is_enabled(), *on, label));
-    let t = ui.ctx().animate_bool_with_time(r.id, *on, 0.2);
-    let p = ui.painter();
-    p.rect_filled(rect, 14.0, pick(Color32::from_rgb(158, 180, 184), Color32::from_rgb(68, 100, 108)).lerp_to_gamma(color, t));
-    let x = lerp(rect.left() + 14.0..=rect.right() - 14.0, t);
-    p.circle_filled(pos2(x, rect.center().y), 10.5, Color32::WHITE);
-    focus_ring(p, rect, 14.0, &r);
+    mark(ui, name, area);
+    r.widget_info(|| WidgetInfo::selected(Role::CheckBox, ui.is_enabled(), *on, name));
+    let rect = Rect::from_center_size(area.center(), SWITCH);
+    let t = ease(ui.ctx(), r.id, *on as u8 as f32);
+    let half = SWITCH.y / 2.0;
+    ui.painter().rect_filled(rect, half, switch_off().lerp_to_gamma(color, t));
+    let x = lerp(rect.left() + half..=rect.right() - half, t);
+    ui.painter().circle_filled(pos2(x, rect.center().y), half - 4.0, ground());
+    focus(ui, rect, half, &r);
     r.on_hover_cursor(CursorIcon::PointingHand)
 }
 
-pub fn button(ui: &mut Ui, text: &str, width: f32, solid: bool) -> Response {
-    sized_button(ui, text, vec2(width, 44.0), solid)
-}
-
-/// A quiet button just wide enough for its text.
-pub fn small(ui: &mut Ui, text: &str) -> Response {
-    let width = ui.painter().layout_no_wrap(text.into(), FontId::proportional(14.0), ink()).size().x;
-    sized_button(ui, text, vec2(width + 28.0, 32.0), false)
-}
-
-fn sized_button(ui: &mut Ui, text: &str, size: Vec2, solid: bool) -> Response {
+/// A button as wide as its text. `primary` is for the one main action.
+pub fn button(ui: &mut Ui, name: &str, primary: bool) -> Response {
     let enabled = ui.is_enabled();
+    let (fill, color) = if primary { (ink(), ground()) } else { (control(), ink()) };
+    let galley = ui.painter().layout_no_wrap(name.into(), semibold(BODY), color);
+    let size = vec2(galley.size().x + 32.0, TOUCH);
     let (rect, r) = ui.allocate_exact_size(size, if enabled { Sense::click() } else { Sense::hover() });
-    #[cfg(test)]
-    ui.data_mut(|d| d.insert_temp(Id::unique(("hit", text)), rect));
-    r.widget_info(|| WidgetInfo::labeled(Role::Button, enabled, text));
-    let hover = ui.ctx().animate_bool_with_time(r.id, enabled && r.hovered(), 0.12);
-    let (fill, ink) = if solid {
-        (ink().lerp_to_gamma(LAGOON, hover * 0.5), pick(Color32::WHITE, Color32::from_rgb(12, 38, 45)))
+    mark(ui, name, rect);
+    r.widget_info(|| WidgetInfo::labeled(Role::Button, enabled, name));
+    let fill = if enabled && r.is_pointer_button_down_on() {
+        fill.lerp_to_gamma(color, 0.18)
+    } else if enabled && r.hovered() {
+        fill.lerp_to_gamma(color, 0.09)
     } else {
-        (shine(150.0 + 105.0 * hover), ink())
+        fill
     };
-    let radius = size.y / 2.0;
-    let p = ui.painter();
-    let shown = if enabled && r.is_pointer_button_down_on() { rect.shrink(1.0) } else { rect };
-    p.rect_filled(shown, radius, fill);
-    p.text(shown.center(), Align2::CENTER_CENTER, text, FontId::proportional(if size.y < 40.0 { 14.0 } else { 16.0 }), ink);
-    focus_ring(p, rect, radius, &r);
-    r.on_hover_cursor(if enabled { CursorIcon::PointingHand } else { CursorIcon::Default })
+    ui.painter().rect_filled(rect, CONTROL_RADIUS, fill);
+    ui.painter().galley(rect.center() - galley.size() / 2.0, galley, color);
+    focus(ui, rect, CONTROL_RADIUS, &r);
+    if enabled { r.on_hover_cursor(CursorIcon::PointingHand) } else { r }
+}
+
+pub fn text_button(ui: &mut Ui, name: &str) -> Response {
+    let galley = ui.painter().layout_no_wrap(name.into(), regular(BODY), ink());
+    let (rect, r) = ui.allocate_exact_size(vec2(galley.size().x, TOUCH), Sense::click());
+    mark(ui, name, rect);
+    r.widget_info(|| WidgetInfo::labeled(Role::Button, ui.is_enabled(), name));
+    let at = rect.center() - galley.size() / 2.0;
+    let y = at.y + galley.size().y;
+    ui.painter().galley(at, galley, ink());
+    ui.painter().hline(rect.x_range(), y, Stroke::new(if r.hovered() { 2.0 } else { 1.0 }, ink()));
+    focus(ui, rect.shrink2(vec2(-2.0, 8.0)), 4.0, &r);
+    r.on_hover_cursor(CursorIcon::PointingHand)
 }
 
 /// Two options side by side; `second` says whether the right one is chosen.
 pub fn choice(ui: &mut Ui, options: [&str; 2], second: &mut bool) -> bool {
-    const HALF: Vec2 = vec2(58.0, 28.0);
-    let (rect, _) = ui.allocate_exact_size(vec2(HALF.x * 2.0, HALF.y), Sense::hover());
-    ui.painter().rect_filled(rect, 14.0, shine(150.0));
+    const HALF: f32 = 64.0;
+    let (rect, _) = ui.allocate_exact_size(vec2(HALF * 2.0, TOUCH), Sense::hover());
     let mut changed = false;
-    for (i, text) in options.into_iter().enumerate() {
-        let half = Rect::from_min_size(rect.min + vec2(HALF.x * i as f32, 0.0), HALF);
-        let r = ui.interact(half, ui.scope_id().with(("choice", text)), Sense::click());
-        #[cfg(test)]
-        ui.data_mut(|d| d.insert_temp(Id::unique(("hit", text)), half));
+    for (i, name) in options.into_iter().enumerate() {
+        let half = Rect::from_min_size(rect.min + vec2(HALF * i as f32, 0.0), vec2(HALF, TOUCH));
+        let r = ui.interact(half, ui.scope_id().with(("choice", name)), Sense::click());
+        mark(ui, name, half);
         let this = i == 1;
         if r.clicked() && *second != this {
             *second = this;
             changed = true;
         }
         let on = *second == this;
-        r.widget_info(|| WidgetInfo::selected(Role::RadioButton, true, on, text));
+        r.widget_info(|| WidgetInfo::selected(Role::RadioButton, true, on, name));
         if on {
-            ui.painter().rect_filled(half, 14.0, LAGOON);
+            ui.painter().rect_filled(half.shrink(4.0), CONTROL_RADIUS - 3.0, track());
         }
-        let color = if on { Color32::WHITE } else if r.hovered() { ink() } else { soft() };
-        ui.painter().text(half.center(), Align2::CENTER_CENTER, text, FontId::proportional(14.0), color);
-        focus_ring(ui.painter(), half, 14.0, &r);
+        let (font, color) = if on { (semibold(BODY), ink()) } else { (regular(BODY), if r.hovered() { ink() } else { soft() }) };
+        ui.painter().text(half.center(), Align2::CENTER_CENTER, name, font, color);
+        focus(ui, half.shrink(2.0), CONTROL_RADIUS - 2.0, &r);
         r.on_hover_cursor(CursorIcon::PointingHand);
     }
+    ui.painter().rect_stroke(rect, CONTROL_RADIUS, Stroke::new(1.0, border()), StrokeKind::Inside);
     changed
 }
 
-fn focus_ring(p: &Painter, rect: Rect, radius: f32, r: &Response) {
-    if r.has_focus() {
-        p.rect_stroke(rect.expand(3.0), radius + 3.0, Stroke::new(2.0, ink()), StrokeKind::Outside);
-    }
-}
-
-/// A small glass vial showing how much of a file has arrived.
-pub fn vial(ui: &mut Ui, level: f32, color: Color32) {
-    let (rect, _) = ui.allocate_exact_size(vec2(10.0, 32.0), Sense::hover());
-    let p = ui.painter();
-    p.rect_filled(rect, 5.0, shine(150.0));
-    if level > 0.0 {
-        let mut liquid = rect.shrink(2.0);
-        liquid.min.y = liquid.max.y - (liquid.height() * level.min(1.0)).max(5.0);
-        p.rect_filled(liquid, 3.0, color);
-    }
-    p.rect_stroke(rect, 5.0, Stroke::new(1.0, ink().gamma_multiply(0.3)), StrokeKind::Inside);
-}
-
-pub fn done_color() -> Color32 {
-    LAGOON
-}
-
-pub fn window_handle(cc: &eframe::CreationContext<'_>) -> Option<isize> {
-    use raw_window_handle::{HasWindowHandle, RawWindowHandle};
-    match cc.window_handle().ok()?.as_raw() {
-        RawWindowHandle::Win32(h) => Some(h.hwnd.get()),
-        _ => None,
-    }
-}
-
-/// Makes the Windows 11 title bar continue the background.
-pub fn tint_title_bar(window: isize) {
-    use windows_sys::Win32::Graphics::Dwm::DwmSetWindowAttribute;
-    let bgr = |c: Color32| c.r() as u32 | (c.g() as u32) << 8 | (c.b() as u32) << 16;
-    // Caption (35) and title text (36) colours. Older Windows ignores them.
-    for (attribute, color) in [(35, bgr(ground_top())), (36, bgr(ink()))] {
-        unsafe { DwmSetWindowAttribute(window as _, attribute, (&color as *const u32).cast(), 4) };
-    }
-}
-
-/// The download list's strip of glass along the right edge.
-pub fn pane(p: &Painter, rect: Rect) {
-    p.rect_filled(rect, 0.0, shine(105.0));
-    p.vline(rect.left(), rect.y_range(), Stroke::new(1.0, ink().gamma_multiply(0.12)));
+pub fn input(ui: &mut Ui, value: &mut String, hint: &str, width: f32) -> Response {
+    let (rect, _) = ui.allocate_exact_size(vec2(width, TOUCH), Sense::hover());
+    let edit = TextEdit::singleline(value)
+        .hint_text(text(hint).color(soft()))
+        .font(regular(BODY))
+        .frame(Frame::NONE.inner_margin(Margin::symmetric(14, 12)))
+        .align(Align2::LEFT_CENTER)
+        .desired_width(width);
+    let r = ui.put(rect, edit);
+    let (line, color) = if r.has_focus() { (2.0, ink()) } else { (1.0, border()) };
+    ui.painter().rect_stroke(rect, CONTROL_RADIUS, Stroke::new(line, color), StrokeKind::Inside);
+    r
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -363,37 +274,55 @@ pub enum Glyph {
     Dots,
 }
 
-/// A bare symbol that gains a background only under the pointer.
-pub fn icon(ui: &mut Ui, glyph: Glyph, label: &str) -> Response {
-    let (rect, r) = ui.allocate_exact_size(vec2(30.0, 30.0), Sense::click());
-    #[cfg(test)]
-    ui.data_mut(|d| d.insert_temp(Id::unique(("hit", label)), rect));
-    r.widget_info(|| WidgetInfo::labeled(Role::Button, true, label));
-    let hover = ui.ctx().animate_bool_with_time(r.id, r.hovered(), 0.12);
+/// A bare symbol. `name` is what screen readers say, and the tooltip.
+pub fn icon(ui: &mut Ui, glyph: Glyph, name: &str) -> Response {
+    let (rect, r) = ui.allocate_exact_size(Vec2::splat(TOUCH), Sense::click());
+    mark(ui, name, rect);
+    r.widget_info(|| WidgetInfo::labeled(Role::Button, true, name));
     let p = ui.painter();
-    p.circle_filled(rect.center(), 15.0, ink().gamma_multiply(0.12 * hover));
-    let c = rect.center();
-    let color = soft().lerp_to_gamma(ink(), hover);
+    if r.hovered() {
+        p.rect_filled(rect.shrink(3.0), CONTROL_RADIUS, control());
+    }
+    let (c, color) = (rect.center(), ink());
     match glyph {
         Glyph::Pause => {
-            for x in [-3.5, 3.5] {
-                p.rect_filled(Rect::from_center_size(c + vec2(x, 0.0), vec2(3.5, 12.0)), 1.5, color);
+            for x in [-4.0, 4.0] {
+                p.rect_filled(Rect::from_center_size(c + vec2(x, 0.0), vec2(4.0, 14.0)), 1.0, color);
             }
         }
         Glyph::Play => {
-            let points = vec![c + vec2(-4.0, -6.5), c + vec2(7.0, 0.0), c + vec2(-4.0, 6.5)];
-            p.add(Shape::convex_polygon(points, color, Stroke::new(1.0, color)));
+            let points = vec![c + vec2(-5.0, -7.5), c + vec2(8.0, 0.0), c + vec2(-5.0, 7.5)];
+            p.add(Shape::convex_polygon(points, color, Stroke::NONE));
         }
         Glyph::Folder => {
-            p.rect_filled(Rect::from_min_size(c + vec2(-7.5, -6.0), vec2(7.0, 5.0)), 1.5, color);
-            p.rect_filled(Rect::from_min_size(c + vec2(-7.5, -3.5), vec2(15.0, 10.0)), 2.0, color);
+            let line = Stroke::new(1.6, color);
+            let at = |x: f32, y: f32| c + vec2(x, y);
+            p.add(Shape::closed_line(vec![at(-8.5, -6.5), at(-2.5, -6.5), at(-0.5, -4.0), at(8.5, -4.0), at(8.5, 7.0), at(-8.5, 7.0)], line));
         }
         Glyph::Dots => {
-            for x in [-5.0, 0.0, 5.0] {
-                p.circle_filled(c + vec2(x, 0.0), 1.7, color);
+            for x in [-6.0, 0.0, 6.0] {
+                p.circle_filled(c + vec2(x, 0.0), 2.0, color);
             }
         }
     }
-    focus_ring(p, rect.shrink(2.0), 13.0, &r);
-    if glyph == Glyph::Dots { r } else { r.on_hover_text(label) }.on_hover_cursor(CursorIcon::PointingHand)
+    focus(ui, rect.shrink(4.0), CONTROL_RADIUS, &r);
+    if glyph == Glyph::Dots { r } else { r.on_hover_text(name) }.on_hover_cursor(CursorIcon::PointingHand)
+}
+
+pub fn window_handle(cc: &eframe::CreationContext<'_>) -> Option<isize> {
+    use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+    match cc.window_handle().ok()?.as_raw() {
+        RawWindowHandle::Win32(h) => Some(h.hwnd.get()),
+        _ => None,
+    }
+}
+
+/// Gives the Windows 11 title bar the background's colour.
+pub fn tint_title_bar(window: isize) {
+    use windows_sys::Win32::Graphics::Dwm::DwmSetWindowAttribute;
+    let bgr = |c: Color32| c.r() as u32 | (c.g() as u32) << 8 | (c.b() as u32) << 16;
+    // Dark buttons (20), caption (35) and title text (36). Older Windows ignores them.
+    for (attribute, value) in [(20, DARK.load(Relaxed) as u32), (35, bgr(ground())), (36, bgr(ink()))] {
+        unsafe { DwmSetWindowAttribute(window as _, attribute, (&value as *const u32).cast(), 4) };
+    }
 }

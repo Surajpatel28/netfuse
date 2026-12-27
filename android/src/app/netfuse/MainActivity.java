@@ -10,9 +10,9 @@ import android.content.Context;
 import android.content.Intent;
 import android.content.pm.PackageManager;
 import android.content.res.ColorStateList;
-import android.graphics.Color;
+import android.graphics.Paint;
 import android.graphics.drawable.ColorDrawable;
-import android.graphics.drawable.GradientDrawable;
+import android.graphics.drawable.InsetDrawable;
 import android.graphics.drawable.StateListDrawable;
 import android.media.MediaScannerConnection;
 import android.net.Uri;
@@ -21,8 +21,11 @@ import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
 import android.provider.Settings;
+import android.text.Editable;
 import android.text.InputType;
 import android.text.TextUtils;
+import android.text.TextWatcher;
+import android.util.TypedValue;
 import android.view.Gravity;
 import android.view.MotionEvent;
 import android.view.View;
@@ -37,6 +40,7 @@ import android.widget.RadioButton;
 import android.widget.RadioGroup;
 import android.widget.ScrollView;
 import android.widget.TextView;
+import android.widget.Toast;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.regex.Matcher;
@@ -53,18 +57,17 @@ public final class MainActivity extends Activity {
     private final Runnable tick = this::tick;
     private final Runnable recolour = this::recolour;
     private Look look;
-    private Parts.Streams streams;
-    private Parts.Tank tank;
+    private Parts.Bar speeds, progress;
     private final TextView[] status = new TextView[2];
-    private TextView total, unit, line, empty;
+    private TextView total, unit, file, line, news, empty;
+    private View now;
     private Button test, download, pause, cancel;
     private LinearLayout list;
     private EditText box;
     private final List<Row> rows = new ArrayList<>();
     private final long[] last = {-1, -1};
     private final double[] speed = {0, 0};
-    private double fastest = 1_000_000;
-    private long sampled, job = -1;
+    private long sampled, job = -1, current = -1;
     private String waitingUrl; // held back until storage is allowed
 
     @Override protected void onCreate(Bundle saved) {
@@ -115,20 +118,22 @@ public final class MainActivity extends Activity {
         boolean dark = Core.see().optBoolean("dark");
         setTheme(dark ? R.style.App_Dark : R.style.App);
         look = new Look(this, dark);
-        getWindow().setBackgroundDrawable(new GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM, new int[] {look.top, look.mist}));
-        getWindow().setStatusBarColor(look.top);
-        getWindow().setNavigationBarColor(Build.VERSION.SDK_INT < 26 && !dark ? Color.BLACK : look.mist);
+        getWindow().setBackgroundDrawable(new ColorDrawable(look.ground));
+        getWindow().setStatusBarColor(look.ground);
+        // Android 7 can't draw dark buttons on a light bar.
+        getWindow().setNavigationBarColor(Build.VERSION.SDK_INT < 26 ? 0xFF1D1E20 : look.ground);
         getWindow().getDecorView().setSystemUiVisibility(dark ? 0 : View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR | (Build.VERSION.SDK_INT >= 26 ? View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR : 0));
 
         LinearLayout page = column();
-        page.setPadding(0, 0, 0, look.px(24));
-        page.addView(hero(), new LinearLayout.LayoutParams(FILL, look.px(300)));
-        page.addView(tank(url), inset(0));
-        page.addView(options(dark), inset(14));
-        page.addView(units(), inset(6));
-        page.addView(header(), inset(14));
+        page.setPadding(look.px(Look.SIDE), look.px(8), look.px(Look.SIDE), look.px(24));
+        page.addView(connections());
+        page.addView(now = download(), margins(FILL, WRAP, 0, Look.GAP));
+        page.addView(adding(url), margins(FILL, WRAP, 0, Look.GAP));
+        page.addView(units(), margins(FILL, WRAP, 0, Look.GAP));
+        page.addView(theme(dark), margins(FILL, WRAP, 0, 8));
+        page.addView(header(), margins(FILL, WRAP, 0, Look.GAP));
         list = column();
-        page.addView(list, inset(0));
+        page.addView(list);
         rows.clear();
 
         // On tablets and in landscape the page stays a comfortable width.
@@ -136,10 +141,6 @@ public final class MainActivity extends Activity {
         int width = Math.min(getResources().getDisplayMetrics().widthPixels, look.px(560));
         frame.addView(page, new FrameLayout.LayoutParams(width, WRAP, Gravity.CENTER_HORIZONTAL));
         ScrollView scroll = new ScrollView(this);
-        // Lets the coloured light spill past the page edge.
-        page.setClipChildren(false);
-        page.setClipToPadding(false);
-        frame.setClipChildren(false);
         scroll.setFillViewport(true);
         scroll.addView(frame);
         setContentView(scroll);
@@ -169,121 +170,144 @@ public final class MainActivity extends Activity {
         return p;
     }
 
-    private LinearLayout.LayoutParams inset(int top) {
-        LinearLayout.LayoutParams p = margins(FILL, WRAP, 16, top);
-        p.rightMargin = look.px(16);
-        return p;
-    }
-
-    private View hero() {
-        FrameLayout f = new FrameLayout(this);
-        f.setClipChildren(false);
-        streams = new Parts.Streams(this, look, 116);
-        f.addView(streams, new FrameLayout.LayoutParams(FILL, FILL));
-        for (int i = 0; i < 2; i++) {
-            int link = i;
-            LinearLayout c = column();
-            c.setGravity(Gravity.CENTER_HORIZONTAL);
-            c.addView(look.text(NAMES[i], 18, look.ink), new LinearLayout.LayoutParams(WRAP, WRAP));
-            status[i] = look.text("", 13.5f, look.soft);
-            status[i].setGravity(Gravity.CENTER);
-            status[i].setPadding(0, look.px(5), 0, 0);
-            status[i].setOnClickListener(v -> openNetworkSettings(link));
-            c.addView(status[i], new LinearLayout.LayoutParams(WRAP, WRAP));
-            Parts.Valve v = new Parts.Valve(this, look, Look.LINK[i], "Use " + NAMES[i], Net.isOn(i));
-            v.setOnCheckedChangeListener((b, on) -> {
-                Net.setOn(link, on);
-                refresh();
-            });
-            c.addView(v, new LinearLayout.LayoutParams(WRAP, WRAP));
-            FrameLayout.LayoutParams p = new FrameLayout.LayoutParams(look.px(148), look.px(116), i == Core.MOBILE ? Gravity.LEFT : Gravity.RIGHT);
-            p.topMargin = 0;
-            c.setPadding(0, look.px(20), 0, 0);
-            f.addView(c, p);
-        }
-        LinearLayout middle = column();
-        middle.setGravity(Gravity.CENTER_HORIZONTAL);
-        total = look.text("0.0", 44, look.ink);
-        unit = look.text("", 14, look.soft);
-        unit.setGravity(Gravity.CENTER);
-        unit.setMaxWidth(look.px(120));
-        middle.addView(total, new LinearLayout.LayoutParams(WRAP, WRAP));
-        middle.addView(unit, new LinearLayout.LayoutParams(WRAP, WRAP));
-        FrameLayout.LayoutParams p = new FrameLayout.LayoutParams(WRAP, WRAP, Gravity.CENTER_HORIZONTAL);
-        p.topMargin = look.px(84);
-        f.addView(middle, p);
-        return f;
-    }
-
-    private View tank(String url) {
-        tank = new Parts.Tank(this, look);
-        tank.setPadding(look.px(18), look.px(18), look.px(18), look.px(18));
-        box = new EditText(this);
-        look.style(box, 16, look.ink);
-        box.setHint("Paste a direct link to a file");
-        box.setHintTextColor(look.soft);
-        box.setSingleLine(true);
-        box.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_URI);
-        look.style(box, 16, look.ink); // the input type resets the typeface
-        box.setImeOptions(EditorInfo.IME_ACTION_GO);
-        box.setBackground(look.round(look.field, 10));
-        box.setPadding(look.px(14), 0, look.px(14), 0);
-        box.setText(url);
-        box.setOnEditorActionListener((v, action, e) -> {
-            submit();
-            return true;
-        });
-        tank.addView(box, new LinearLayout.LayoutParams(FILL, look.px(50)));
-
-        LinearLayout buttons = new LinearLayout(this);
-        Button paste = look.button("Paste", false, v -> box.setText(findLink(clipboard())));
-        download = look.button("Download", true, v -> submit());
-        buttons.addView(paste, new LinearLayout.LayoutParams(0, WRAP, 2));
-        LinearLayout.LayoutParams p = new LinearLayout.LayoutParams(0, WRAP, 3);
-        p.leftMargin = look.px(10);
-        buttons.addView(download, p);
-        tank.addView(buttons, margins(FILL, WRAP, 0, 12));
-
-        line = look.text("", 15, look.ink);
-        line.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_NONE);
-        line.setMinHeight(look.px(20));
-        tank.addView(line, margins(FILL, WRAP, 0, 16));
-        LinearLayout running = new LinearLayout(this);
-        pause = look.button("Pause", false, v -> act("pause", job));
-        cancel = look.button("Cancel", false, v -> act("cancel", job));
-        running.addView(pause, new LinearLayout.LayoutParams(0, WRAP, 1));
-        p = new LinearLayout.LayoutParams(0, WRAP, 1);
-        p.leftMargin = look.px(10);
-        running.addView(cancel, p);
-        tank.addView(running, margins(FILL, WRAP, 0, 12));
-        return tank;
-    }
-
-    private View options(boolean dark) {
+    private LinearLayout line() {
         LinearLayout l = new LinearLayout(this);
         l.setGravity(Gravity.CENTER_VERTICAL);
+        return l;
+    }
+
+    private LinearLayout panel() {
+        LinearLayout l = column();
+        l.setBackground(look.box(look.surface, Look.PANEL_RADIUS));
+        l.setPadding(look.px(16), look.px(16), look.px(16), look.px(16));
+        return l;
+    }
+
+    private static LinearLayout.LayoutParams rest() {
+        return new LinearLayout.LayoutParams(0, WRAP, 1);
+    }
+
+    private View connections() {
+        LinearLayout p = panel(), top = line();
+        total = look.number("0.0");
+        total.setSingleLine(true);
+        top.addView(total, rest());
         test = look.button("Test speed", false, v -> {
             Core.send("test", 0, "");
             refresh();
         });
-        l.addView(test);
-        l.addView(new View(this), new LinearLayout.LayoutParams(0, 1, 1));
-        l.addView(look.text("Dark", 15.5f, look.ink));
-        Parts.Valve v = new Parts.Valve(this, look, Look.LAGOON, "Dark", dark);
+        top.addView(test, margins(WRAP, WRAP, 8, 0));
+        p.addView(top);
+        unit = look.text("", look.soft);
+        p.addView(unit, margins(WRAP, WRAP, 0, 2));
+        speeds = new Parts.Bar(this, look, Look.SPEED_BAR_RADIUS, look.control);
+        p.addView(speeds, margins(FILL, look.px(Look.SPEED_BAR), 0, 16));
+        for (int link : new int[] {Core.MOBILE, Core.WIFI}) {
+            LinearLayout l = line();
+            View square = new View(this);
+            square.setBackground(look.box(look.link[link], 2));
+            l.addView(square, new LinearLayout.LayoutParams(look.px(12), look.px(12)));
+            l.addView(look.label(NAMES[link]), margins(WRAP, WRAP, 10, 0));
+            status[link] = look.text("", look.ink);
+            status[link].setGravity(Gravity.CENTER_VERTICAL | Gravity.END);
+            status[link].setMinHeight(look.px(Look.TOUCH));
+            status[link].setOnClickListener(v -> openNetworkSettings(link));
+            LinearLayout.LayoutParams wide = rest();
+            wide.setMargins(look.px(8), 0, look.px(12), 0);
+            l.addView(status[link], wide);
+            Parts.Valve v = new Parts.Valve(this, look, look.link[link], "Use " + NAMES[link], Net.isOn(link));
+            v.setOnCheckedChangeListener((b, on) -> {
+                Net.setOn(link, on);
+                refresh();
+            });
+            l.addView(v);
+            p.addView(l, margins(FILL, WRAP, 0, link == Core.MOBILE ? 10 : 4));
+        }
+        return p;
+    }
+
+    /** The running or paused download. */
+    private View download() {
+        LinearLayout p = panel();
+        file = look.label("");
+        oneLine(file);
+        p.addView(file);
+        line = look.text("", look.soft);
+        p.addView(line, margins(FILL, WRAP, 0, 6));
+        progress = new Parts.Bar(this, look, Look.FILE_BAR_RADIUS, look.track);
+        p.addView(progress, margins(FILL, look.px(Look.FILE_BAR), 0, 12));
+        LinearLayout buttons = line();
+        pause = look.button("Pause", true, v -> act(job == current ? "pause" : "resume", current));
+        cancel = look.button("Cancel", false, v -> act("cancel", current));
+        buttons.addView(pause, rest());
+        LinearLayout.LayoutParams right = rest();
+        right.leftMargin = look.px(12);
+        buttons.addView(cancel, right);
+        p.addView(buttons, margins(FILL, WRAP, 0, 16));
+        return p;
+    }
+
+    private View adding(String url) {
+        LinearLayout l = column(), top = line();
+        box = new EditText(this);
+        box.setHint("Paste a direct link to a file");
+        box.setHintTextColor(look.soft);
+        box.setSingleLine(true);
+        box.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_URI);
+        look.style(box, url, look.regular, Look.BODY, look.ink); // the input type resets the typeface
+        box.setImeOptions(EditorInfo.IME_ACTION_GO);
+        box.setBackground(look.outlined());
+        box.setPadding(look.px(14), 0, look.px(14), 0);
+        box.setMinHeight(look.px(Look.TOUCH));
+        box.setOnEditorActionListener((v, action, e) -> {
+            submit();
+            return true;
+        });
+        top.addView(box, rest());
+        top.addView(look.button("Paste", false, v -> box.setText(findLink(clipboard()))), margins(WRAP, WRAP, 12, 0));
+        l.addView(top);
+        download = look.button("Download", true, v -> submit());
+        l.addView(download, margins(FILL, WRAP, 0, 12));
+        box.addTextChangedListener(new TextWatcher() {
+            @Override public void beforeTextChanged(CharSequence s, int a, int b, int c) {}
+            @Override public void onTextChanged(CharSequence s, int a, int b, int c) {}
+            @Override public void afterTextChanged(Editable s) {
+                Look.enable(download, s.toString().trim().length() > 0);
+            }
+        });
+        Look.enable(download, !url.trim().isEmpty());
+        news = look.note("");
+        l.addView(news, margins(FILL, WRAP, 0, 10));
+        return l;
+    }
+
+    private View theme(boolean dark) {
+        LinearLayout l = line();
+        l.addView(look.label("Dark"), rest());
+        Parts.Valve v = new Parts.Valve(this, look, look.ink, "Dark", dark);
         v.setOnCheckedChangeListener((b, on) -> {
             Core.setDark(on);
             // Let the switch finish sliding before the colours change.
             handler.removeCallbacks(recolour);
-            handler.postDelayed(recolour, Parts.motion() ? 220 : 0);
+            handler.postDelayed(recolour, Parts.motion() ? Look.EASE + 20 : 0);
         });
-        l.addView(v, margins(WRAP, WRAP, 4, 0));
+        l.addView(v);
         return l;
     }
 
+    /** Cuts a long name short, and shows all of it on a long press. */
+    private void oneLine(TextView v) {
+        v.setSingleLine(true);
+        v.setEllipsize(TextUtils.TruncateAt.END);
+        v.setOnLongClickListener(x -> {
+            Toast.makeText(this, v.getText(), Toast.LENGTH_LONG).show();
+            return true;
+        });
+    }
+
     private View units() {
-        LinearLayout l = new LinearLayout(this);
-        l.setGravity(Gravity.CENTER_VERTICAL);
-        l.addView(look.text("Show speed in", 15.5f, look.ink), new LinearLayout.LayoutParams(0, WRAP, 1));
+        LinearLayout l = line();
+        l.addView(look.label("Show speed in"), rest());
         RadioGroup g = new RadioGroup(this) {
             private float downX;
 
@@ -297,24 +321,24 @@ public final class MainActivity extends Activity {
             }
         };
         g.setOrientation(LinearLayout.HORIZONTAL);
-        g.setBackground(look.round(look.shine(look.dark ? 170 : 215), 20));
+        g.setBackground(look.outlined());
+        g.setPadding(look.px(4), 0, look.px(4), 0);
         boolean now = Core.see().optBoolean("mbps");
         for (int i = 0; i < 2; i++) {
             boolean mbps = i == 1;
             RadioButton b = new RadioButton(this);
-            look.style(b, 14.5f, look.ink);
-            b.setText(Words.unit(mbps));
+            look.style(b, Words.unit(mbps), look.semibold, Look.BODY, look.ink);
             b.setButtonDrawable(null);
             b.setGravity(Gravity.CENTER);
-            b.setPadding(look.px(16), 0, look.px(16), 0);
             int[] chosen = {android.R.attr.state_checked};
             StateListDrawable back = new StateListDrawable();
-            back.addState(chosen, look.round(Look.LAGOON, 20));
+            back.addState(chosen, new InsetDrawable(look.box(look.track, Look.CONTROL_RADIUS - 3), 0, look.px(4), 0, look.px(4)));
             back.addState(new int[0], new ColorDrawable(0));
             b.setBackground(back);
-            b.setTextColor(new ColorStateList(new int[][] {chosen, {}}, new int[] {Color.WHITE, look.soft}));
+            b.setPadding(look.px(14), 0, look.px(14), 0); // a new background resets it
+            b.setTextColor(new ColorStateList(new int[][] {chosen, {}}, new int[] {look.ink, look.soft}));
             b.setId(i + 1);
-            g.addView(b, new RadioGroup.LayoutParams(WRAP, look.px(40)));
+            g.addView(b, new RadioGroup.LayoutParams(WRAP, look.px(Look.TOUCH)));
         }
         g.check(now ? 2 : 1);
         g.setOnCheckedChangeListener((x, id) -> {
@@ -326,13 +350,12 @@ public final class MainActivity extends Activity {
     }
 
     private View header() {
-        LinearLayout l = new LinearLayout(this);
-        l.setGravity(Gravity.CENTER_VERTICAL);
+        LinearLayout l = line();
         LinearLayout words = column();
-        words.addView(look.text("Downloads", 19, look.ink));
-        empty = look.text("", 13, look.soft);
-        words.addView(empty, margins(WRAP, WRAP, 0, 5));
-        l.addView(words, new LinearLayout.LayoutParams(0, WRAP, 1));
+        words.addView(look.heading("Downloads"));
+        empty = look.text("Paste a link above to start your first download", look.soft);
+        words.addView(empty, margins(WRAP, WRAP, 0, 8));
+        l.addView(words, rest());
         Parts.Icon more = new Parts.Icon(this, look);
         more.set(Parts.Glyph.DOTS, "List options");
         more.setOnClickListener(v -> {
@@ -340,7 +363,7 @@ public final class MainActivity extends Activity {
             m.getMenu().add("Clear finished").setOnMenuItemClickListener(i -> act("clear", 0));
             m.show();
         });
-        l.addView(more, new LinearLayout.LayoutParams(look.px(44), look.px(48)));
+        l.addView(more, new LinearLayout.LayoutParams(look.px(Look.TOUCH), look.px(Look.TOUCH)));
         return l;
     }
 
@@ -466,61 +489,76 @@ public final class MainActivity extends Activity {
         job = running == null ? -1 : running.optLong("id");
         measure(links);
 
-        boolean anyOnline = false, mbps = s.optBoolean("mbps");
+        boolean anyOnline = false, mbps = s.optBoolean("mbps"), allOff = !Net.isOn(0) && !Net.isOn(1);
         String name = Words.unit(mbps);
         int online = 0;
+        double sum = 0;
         for (int i = 0; i < 2; i++) {
             boolean on = Net.isOn(i), up = links.optJSONObject(i).optBoolean("online");
             anyOnline |= up;
             if (up) online++;
-            set(status[i], !on ? "Off" : !up ? (i == Core.WIFI ? "Not connected" : "Not available") : !Net.works(i) ? "No internet" : Words.speed(speed[i], mbps) + " " + name);
+            if (!on || running == null && !testing) speed[i] = 0;
+            sum += speed[i];
+            boolean trouble = on && !(up && Net.works(i));
+            set(status[i], !trouble ? Words.speed(speed[i], mbps) + " " + name : up ? "No internet" : i == Core.WIFI ? "Not connected" : "Not available");
             status[i].setClickable(on && !up);
-            status[i].setTextColor(on && !(up && Net.works(i)) ? look.alert : look.soft);
-            streams.on[i] = up;
-            streams.fill[i] = speed[i] == 0 ? 0 : (float) Math.max(0.12, speed[i] / fastest);
+            status[i].setPaintFlags(on && !up ? status[i].getPaintFlags() | Paint.UNDERLINE_TEXT_FLAG : status[i].getPaintFlags() & ~Paint.UNDERLINE_TEXT_FLAG);
         }
-        streams.invalidate();
+        speeds.set(sum == 0 ? 0 : (float) (speed[Core.MOBILE] / sum), sum == 0 ? 0 : (float) (speed[Core.WIFI] / sum), 0);
         boolean busy = running != null || testing;
-        double sum = speed[0] + speed[1];
-        if (!busy && tested != null && sum == 0) {
-            set(total, Words.speed(tested.optDouble("mbps") * 1.25e5, mbps));
-            set(unit, name + " tested\nUsed " + Words.size(tested.optDouble("used")));
+        if (allOff) {
+            number("0.0");
+            set(unit, "No connection on");
+        } else if (!busy && tested != null && sum == 0) {
+            number(Words.speed(tested.optDouble("mbps") * 1.25e5, mbps));
+            set(unit, name + " tested, used " + Words.size(tested.optDouble("used")));
         } else {
-            set(total, Words.speed(sum, mbps));
+            number(Words.speed(sum, mbps));
             set(unit, online > 1 ? name + " together" : name);
         }
         set(test, testing ? "Testing" : "Test speed");
         Look.enable(test, !busy && anyOnline);
 
+        // The running download, or else the one paused last.
         JSONObject e = running == null ? null : DownloadService.find(entries, job);
-        ((View) pause.getParent()).setVisibility(e == null ? View.GONE : View.VISIBLE);
+        for (int i = 0; running == null && i < entries.length(); i++) {
+            JSONObject x = entries.optJSONObject(i);
+            if (x.optString("state").equals("paused") && (e == null || x.optLong("when") > e.optLong("when"))) e = x;
+        }
+        current = e == null ? -1 : e.optLong("id");
+        now.setVisibility(e == null ? View.GONE : View.VISIBLE);
         if (e != null) {
-            double all = links.optJSONObject(0).optDouble("share") + links.optJSONObject(1).optDouble("share");
-            tank.share = all > 0 ? (float) (links.optJSONObject(Core.MOBILE).optDouble("share") / all) : tank.share;
-            tank.level = (float) (e.optDouble("done") / Math.max(1, e.optLong("total")));
-            boolean stopping = running.optBoolean("stopping");
+            boolean stopping = running != null && running.optBoolean("stopping"), paused = running == null;
+            set(file, e.optString("name"));
+            progress.file(e);
+            set(pause, paused ? "Resume" : "Pause");
             Look.enable(pause, !stopping);
             Look.enable(cancel, !stopping);
-            line.setTextColor(look.ink);
-            set(line, stopping ? "Stopping" : !anyOnline ? "Waiting for a connection" : Words.progress(e, sum));
-        } else {
-            tank.level = 0;
-            boolean bad = message != null && message.optBoolean("bad");
-            line.setTextColor(bad ? look.alert : message == null ? look.soft : look.ink);
-            set(line, message != null ? message.optString("text") : "Saves to your Downloads folder");
+            String amount = Words.progress(e, 0);
+            set(line, stopping ? "Stopping" : allOff ? "No connection on" : paused ? (e.optLong("total") > 0 ? amount + ", paused" : "Paused") : !anyOnline ? "Waiting for a connection" : Words.progress(e, sum));
         }
-        tank.moving = e != null && sum > 0;
-        tank.invalidate();
+        news.setTextColor(message == null ? look.soft : look.ink);
+        set(news, message != null ? message.optString("text") : "Saves to your Downloads folder");
 
-        set(empty, entries.length() == 0 ? "Nothing yet" : "");
         empty.setVisibility(entries.length() == 0 ? View.VISIBLE : View.GONE);
         while (rows.size() > entries.length()) {
-            list.removeView(rows.remove(rows.size() - 1).view);
+            list.removeView((View) rows.remove(rows.size() - 1).view.getParent());
         }
         for (int i = 0; i < entries.length(); i++) {
             if (i == rows.size()) rows.add(new Row());
             rows.get(i).bind(entries.optJSONObject(i));
         }
+    }
+
+    /** Shows the big number, smaller if it would not fit. */
+    private void number(String s) {
+        set(total, s);
+        float room = total.getWidth(), size = Look.SPEED * look.dp;
+        if (room <= 0) return;
+        Paint p = new Paint(total.getPaint());
+        p.setTextSize(size);
+        size *= Math.min(1, room / p.measureText(s));
+        if (Math.abs(size - total.getTextSize()) > 1) total.setTextSize(TypedValue.COMPLEX_UNIT_PX, size);
     }
 
     private void measure(JSONArray links) {
@@ -533,36 +571,38 @@ public final class MainActivity extends Activity {
             speed[i] = last[i] < 0 ? 0 : speed[i] * 0.4 + (bytes - last[i]) / dt * 0.6;
             if (speed[i] < 6000) speed[i] = 0;
             last[i] = bytes;
-            fastest = Math.max(fastest, speed[i]);
         }
     }
 
     private final class Row {
-        final LinearLayout view = new LinearLayout(MainActivity.this);
-        final Parts.Vial vial = new Parts.Vial(MainActivity.this, look);
-        final TextView name = look.text("", 15.5f, look.ink), detail = look.text("", 13, look.soft);
+        final LinearLayout view = line();
+        final Parts.Bar bar = new Parts.Bar(MainActivity.this, look, Look.FILE_BAR_RADIUS, look.track);
+        final TextView name = look.label(""), detail = look.note("");
         final Parts.Icon main = new Parts.Icon(MainActivity.this, look), more = new Parts.Icon(MainActivity.this, look);
+        final Button again = look.button("Try again", false, v -> press());
         JSONObject e;
 
         Row() {
-            view.setGravity(Gravity.CENTER_VERTICAL);
-            view.addView(vial, new LinearLayout.LayoutParams(look.px(10), look.px(36)));
-            LinearLayout words = column();
-            name.setSingleLine(true);
-            name.setEllipsize(TextUtils.TruncateAt.MIDDLE);
-            detail.setMaxLines(2);
+            LinearLayout words = column(), whole = column();
+            oneLine(name);
+            detail.setMaxLines(3);
             detail.setEllipsize(TextUtils.TruncateAt.END);
             words.addView(name);
-            words.addView(detail, margins(WRAP, WRAP, 0, 4));
-            LinearLayout.LayoutParams p = new LinearLayout.LayoutParams(0, WRAP, 1);
-            p.setMargins(look.px(14), 0, look.px(6), 0);
+            words.addView(detail, margins(WRAP, WRAP, 0, 5));
+            words.addView(bar, margins(FILL, look.px(Look.FILE_BAR), 0, 8));
+            LinearLayout.LayoutParams p = rest();
+            p.setMargins(0, look.px(12), look.px(8), look.px(12));
             view.addView(words, p);
-            view.addView(main, new LinearLayout.LayoutParams(look.px(48), look.px(48)));
-            view.addView(more, new LinearLayout.LayoutParams(look.px(44), look.px(48)));
+            view.addView(again);
+            view.addView(main, new LinearLayout.LayoutParams(look.px(Look.TOUCH), look.px(Look.TOUCH)));
+            view.addView(more, new LinearLayout.LayoutParams(look.px(Look.TOUCH), look.px(Look.TOUCH)));
             main.setOnClickListener(v -> press());
             more.setOnClickListener(this::menu);
-            view.setMinimumHeight(look.px(64));
-            list.addView(view, new LinearLayout.LayoutParams(FILL, WRAP));
+            View rule = new View(MainActivity.this);
+            rule.setBackgroundColor(look.divider);
+            whole.addView(view);
+            whole.addView(rule, new LinearLayout.LayoutParams(FILL, Math.max(1, look.px(1))));
+            list.addView(whole);
         }
 
         String state() {
@@ -575,8 +615,10 @@ public final class MainActivity extends Activity {
             set(name, e.optString("name"));
             name.setTextColor(state().equals("cancelled") ? look.soft : look.ink);
             set(detail, Words.state(e));
-            detail.setTextColor(bad ? look.alert : look.soft);
-            vial.set(done ? 1 : (float) (e.optDouble("done") / Math.max(1, e.optLong("total"))), bad ? look.alert : Look.LAGOON);
+            bar.file(e);
+            again.setVisibility(bad ? View.VISIBLE : View.GONE);
+            again.setContentDescription("Try again " + e.optString("name"));
+            main.setVisibility(bad ? View.GONE : View.VISIBLE);
             boolean live = state().equals("active") || state().equals("waiting");
             String label = done ? "Open " : live ? "Pause " : "Resume ";
             main.set(done ? Parts.Glyph.OPEN : live ? Parts.Glyph.PAUSE : Parts.Glyph.PLAY, label + e.optString("name"));

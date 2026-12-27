@@ -30,12 +30,35 @@ pub struct Entry {
     pub path: Option<PathBuf>,
     /// Unix time of the last change of status.
     pub when: u64,
+    /// Bytes of this file from the phone, Wi-Fi and anything else. `None` for
+    /// files begun before this was recorded.
+    #[serde(default)]
+    pub got: Option<Got>,
 }
+
+pub type Got = [u64; 3];
 
 impl Entry {
     pub fn set(&mut self, status: Status) {
         self.status = status;
         self.when = now();
+    }
+
+    /// Where the bytes already on disk came from, to go on counting from.
+    pub fn begun(&self) -> Option<Got> {
+        let have = self.saved.as_ref().map_or(0, Saved::done);
+        if have == 0 {
+            return Some([0; 3]);
+        }
+        let got = self.got?;
+        let sum: u64 = got.iter().sum();
+        if sum == 0 {
+            return None;
+        }
+        // After a crash the last moments are fetched again, so count them once.
+        let fit = |n: u64| (n as u128 * have as u128 / sum as u128) as u64;
+        let (phone, wifi) = (fit(got[0]), fit(got[1]));
+        Some(if got[2] > 0 { [phone, wifi, have - phone - wifi] } else { [phone, have - phone, 0] })
     }
 
     pub fn finished(&self) -> bool {
@@ -104,6 +127,7 @@ impl Store {
             saved: None,
             path: None,
             when: now(),
+            got: None,
         });
         id
     }
@@ -132,6 +156,27 @@ pub fn speed(bytes: f64, mbps: bool) -> (String, &'static str) {
     (format!("{n:.digits$}"), unit)
 }
 
+/// An error in words that say what to do about it.
+pub fn plain(why: &str) -> String {
+    let has = |list: &[&str]| list.iter().any(|w| why.contains(w));
+    if has(&["expired"]) {
+        "The link has expired or was refused".into()
+    } else if has(&["no internet connection"]) {
+        "No connection was on".into()
+    } else if has(&["could not write", "denied", "not enough space", "No space"]) {
+        "The file could not be saved. Check the folder and free space".into()
+    } else if has(&["server error", "answered with error"]) {
+        "The server had a problem. Try again later".into()
+    } else if has(&["every connection failed", "closed before"]) {
+        "The connection was lost".into()
+    } else if has(&["no connection worked", "host is known", "resolve", "No address", "refused", "timed out", "unreachable", "did not properly respond"]) {
+        "The server could not be reached".into()
+    } else {
+        let mut c = why.chars();
+        c.next().map_or("Something went wrong".into(), |f| f.to_uppercase().chain(c).collect())
+    }
+}
+
 pub fn ago(when: u64) -> String {
     let plural = |n: u64, unit: &str| format!("{n} {unit}{} ago", if n == 1 { "" } else { "s" });
     match now().saturating_sub(when) {
@@ -153,6 +198,21 @@ mod tests {
         assert_eq!(show(5_437_500.0, false), "5.44 MB/s");
         assert_eq!(show(12_500_000.0, false), "12.5 MB/s");
         assert_eq!(show(0.0, false), "0.0 MB/s");
+    }
+
+    #[test]
+    fn shares_match_what_was_saved() {
+        let mut s = Store::default();
+        let id = s.add("https://x.com/a".into(), Path::new("d"));
+        let e = s.get(id).unwrap();
+        assert_eq!(e.begun(), Some([0; 3]));
+        let saved = r#"{"part":"a.part","name":"a","total":1000,"etag":null,"left":[[500,1000]]}"#;
+        e.saved = Some(serde_json::from_str(saved).unwrap());
+        assert_eq!(e.begun(), None, "an older download stays unknown");
+        e.got = Some([300, 200, 0]);
+        assert_eq!(e.begun(), Some([300, 200, 0]));
+        e.got = Some([450, 150, 0]);
+        assert_eq!(e.begun(), Some([375, 125, 0]));
     }
 
     #[test]

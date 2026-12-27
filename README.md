@@ -4,7 +4,7 @@
 
 Download one file over two internet connections at once. On Windows, NetFuse adds your home Wi-Fi and a USB-tethered phone together. On Android, it adds the phone's own Wi-Fi and mobile data. It is written in Rust.
 
-![NetFuse downloading over an iPhone and Wi-Fi](docs/dark.png)
+![NetFuse downloading over a phone and Wi-Fi](docs/dark.png)
 
 In a test with a 35 MB file, Wi-Fi alone averaged 25 Mbps, an iPhone alone 22 Mbps, and both together 43.5 Mbps. Your result depends on your connections and on the server.
 
@@ -13,6 +13,7 @@ In a test with a 35 MB file, Wi-Fi alone averaged 25 Mbps, an iPhone alone 22 Mb
 - Splits each file across every connection you switch on. A faster connection does more of the work, and if one drops, the others finish.
 - Pause and resume, even after closing the app.
 - Continue with a fresh link when an old one expires.
+- See how much of each file came from the phone and from Wi-Fi.
 - Download list, speed test, folder choice, and light and dark themes.
 - Speeds in MB/s or Mbps, whichever you prefer.
 - Optional sharing of browser traffic across connections.
@@ -83,7 +84,7 @@ The tests simulate two connections on your own PC and don't need the internet.
 
 ## Credits
 
-The typeface is [Varela Round](https://fonts.google.com/specimen/Varela+Round), under the [SIL Open Font License](assets/OFL.txt). The interface uses [egui](https://github.com/emilk/egui).
+The typeface is [Instrument Sans](https://fonts.google.com/specimen/Instrument+Sans), under the [SIL Open Font License](assets/OFL.txt). The interface uses [egui](https://github.com/emilk/egui).
 
 ## Licence
 

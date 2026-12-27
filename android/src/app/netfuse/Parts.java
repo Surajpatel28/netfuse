@@ -3,33 +3,23 @@ package app.netfuse;
 import android.animation.ValueAnimator;
 import android.content.Context;
 import android.graphics.Canvas;
-import android.graphics.Color;
-import android.graphics.LinearGradient;
-import android.graphics.Matrix;
 import android.graphics.Paint;
 import android.graphics.Path;
-import android.graphics.PathMeasure;
-import android.graphics.RadialGradient;
-import android.graphics.RectF;
-import android.graphics.Shader;
 import android.os.Build;
 import android.os.SystemClock;
 import android.view.MotionEvent;
 import android.view.View;
 import android.view.ViewConfiguration;
 import android.widget.CompoundButton;
-import android.widget.LinearLayout;
+import org.json.JSONArray;
+import org.json.JSONObject;
 
-/** The hand-drawn pieces: tubes, tank, switch, vial and small icons. */
+/** The hand-drawn pieces: split bar, switch and small icons. */
 final class Parts {
     private Parts() {}
 
     static boolean motion() {
         return Build.VERSION.SDK_INT < 26 || ValueAnimator.areAnimatorsEnabled();
-    }
-
-    private static float seconds() {
-        return SystemClock.uptimeMillis() % 3_600_000 / 1000f;
     }
 
     static Paint paint(int color) {
@@ -38,138 +28,69 @@ final class Parts {
         return p;
     }
 
-    static Paint line(int color, float width) {
-        Paint p = paint(color);
-        p.setStyle(Paint.Style.STROKE);
-        p.setStrokeWidth(width);
-        return p;
-    }
-
-    /** One glass tube per connection, joining above the tank. */
-    static final class Streams extends View {
-        private static final float TUBE = 26;
+    /** A flat bar split by where the data came from. */
+    static final class Bar extends View {
         private final Look look;
-        private final float topDp;
-        private final Tube[] tubes = new Tube[2];
-        /** 0 is dry and 1 is full. */
-        final float[] fill = {0, 0};
-        final boolean[] on = {true, true};
+        private final float radius;
+        private final int empty;
+        private final int[] colors;
+        /** Shares of the whole width: mobile data, Wi-Fi, not known. */
+        private final float[] from = new float[3], to = new float[3], now = new float[3];
+        private final Path shape = new Path();
+        private long since;
+        private boolean set;
 
-        private final class Tube {
-            final Path path = new Path(), wall = new Path(), glint = new Path();
-            Paint glow;
-            Shader liquid;
-            float x, y;
-        }
-
-        /** Mobile data runs down the left side and Wi-Fi down the right. */
-        Streams(Context c, Look look, float topDp) {
+        Bar(Context c, Look look, float radius, int empty) {
             super(c);
             this.look = look;
-            this.topDp = topDp;
+            this.radius = radius * look.dp;
+            this.empty = empty;
+            colors = new int[] {look.link[Core.MOBILE], look.link[Core.WIFI], look.soft};
             setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_NO);
         }
 
+        void set(float... parts) {
+            if (java.util.Arrays.equals(parts, to)) return;
+            System.arraycopy(now, 0, from, 0, 3);
+            System.arraycopy(parts, 0, to, 0, 3);
+            // The first values are simply there; later ones move into place.
+            since = set ? SystemClock.uptimeMillis() : 0;
+            set = true;
+            invalidate();
+        }
+
+        /** Shows a file: who brought how much, or grey when that isn't known. */
+        void file(JSONObject e) {
+            double total = Math.max(1, e.optLong("total"));
+            JSONArray got = e.optJSONArray("got");
+            if (got == null) set(0, 0, (float) Math.min(1, e.optDouble("done") / total));
+            else set((float) (got.optDouble(0) / total), (float) (got.optDouble(1) / total), 0);
+        }
+
         @Override protected void onSizeChanged(int w, int h, int ow, int oh) {
-            float dp = look.dp, side = 74 * dp;
-            for (int i = 0; i < 2; i++) {
-                Tube t = tubes[i] = new Tube();
-                boolean left = i == Core.MOBILE;
-                float x = left ? side : w - side, to = w / 2f + (left ? -1 : 1) * (TUBE / 2 + 1) * dp;
-                float y = topDp * dp, end = h - 14 * dp, bend = (end - y) * 0.62f;
-                t.x = x;
-                t.y = y;
-                t.path.moveTo(x, y);
-                t.path.cubicTo(x, y + bend, to, end - bend, to, end);
-                t.path.lineTo(to, h);
-                line(0, TUBE * dp).getFillPath(t.path, t.wall);
-                PathMeasure m = new PathMeasure(t.path, false);
-                float[] p = new float[2], d = new float[2];
-                for (int k = 0; k <= 48; k++) {
-                    m.getPosTan(m.getLength() * k / 48, p, d);
-                    float gx = p[0] + d[1] * 8.5f * dp, gy = p[1] - d[0] * 8.5f * dp;
-                    if (k == 0) t.glint.moveTo(gx, gy);
-                    else t.glint.lineTo(gx, gy);
-                }
-                int c = Look.LINK[i];
-                t.glow = paint(-1);
-                t.glow.setShader(new RadialGradient(x, y + 30 * dp, 145 * dp, new int[] {Look.fade(c, look.dark ? 0.32f : 0.26f), Look.fade(c, 0.1f), Look.fade(c, 0)}, new float[] {0, 0.5f, 1}, Shader.TileMode.CLAMP));
-                int base = Look.mix(c, Color.WHITE, 0.08f);
-                t.liquid = new LinearGradient(0, 0, 0, 74 * dp, new int[] {base, base, Look.mix(c, Color.WHITE, 0.42f), base, base}, new float[] {0, 0.3f, 0.5f, 0.7f, 1}, Shader.TileMode.REPEAT);
-            }
+            shape.rewind();
+            shape.addRoundRect(0, 0, w, h, radius, radius, Path.Direction.CW);
         }
 
         @Override protected void onDraw(Canvas c) {
-            float dp = look.dp;
-            boolean moving = false;
-            for (int i = 0; i < 2; i++) if (on[i]) c.drawCircle(tubes[i].x, tubes[i].y + 30 * dp, 145 * dp, tubes[i].glow);
-            for (int i = 0; i < 2; i++) {
-                Tube t = tubes[i];
-                float k = on[i] ? 1 : 0.4f;
-                c.drawPath(t.path, line(look.shine((int) (120 * k)), TUBE * dp));
-                if (fill[i] > 0.01f) {
-                    Paint p = line(-1, (4 + (TUBE - 9) * Math.min(1, fill[i])) * dp);
-                    Matrix m = new Matrix();
-                    m.setTranslate(0, motion() ? seconds() * (40 + 110 * Math.min(1, fill[i])) * dp % (74 * dp) : 0);
-                    t.liquid.setLocalMatrix(m);
-                    p.setShader(t.liquid);
-                    c.drawPath(t.path, p);
-                    moving = true;
+            float t = motion() ? Math.min(1, (SystemClock.uptimeMillis() - since) / (float) Look.EASE) : 1;
+            float w = getWidth(), h = getHeight(), x = 0, end = 0;
+            for (int i = 0; i < 3; i++) end += now[i] = from[i] + (to[i] - from[i]) * t;
+            c.drawPath(shape, paint(empty));
+            c.save();
+            c.clipPath(shape);
+            for (int i = 0; i < 3; i++) {
+                float next = x + now[i] * w;
+                boolean last = next >= Math.min(1, end) * w - 0.5f;
+                if (next - x > 0.05f) {
+                    // Rounded only where the whole coloured part ends.
+                    if (last) c.drawRoundRect(x, 0, next, h, radius, radius, paint(colors[i]));
+                    c.drawRect(x, 0, last ? Math.max(x, next - radius) : next, h, paint(colors[i]));
                 }
-                c.drawPath(t.wall, line(Look.fade(look.ink, 0.2f * k), 1.2f * dp));
-                c.drawPath(t.glint, line(look.shine((int) (190 * k)), 2 * dp));
+                x = next;
             }
-            if (moving && motion()) postInvalidateOnAnimation();
-        }
-    }
-
-    /** A glass panel that fills with both colours as the file arrives. */
-    static final class Tank extends LinearLayout {
-        private final Look look;
-        private final RectF box = new RectF();
-        private final Path shape = new Path(), liquid = new Path();
-        float level, share = 0.5f;
-        boolean moving;
-
-        Tank(Context c, Look look) {
-            super(c);
-            this.look = look;
-            setOrientation(VERTICAL);
-            setWillNotDraw(false);
-        }
-
-        @Override protected void onDraw(Canvas c) {
-            float dp = look.dp, r = 24 * dp, w = getWidth(), h = getHeight();
-            box.set(0.6f * dp, 0.6f * dp, w - 0.6f * dp, h - 0.6f * dp);
-            c.drawRoundRect(box, r, r, paint(look.glass));
-            if (level > 0) {
-                shape.rewind();
-                box.inset(2 * dp, 2 * dp);
-                shape.addRoundRect(box, r - 2 * dp, r - 2 * dp, Path.Direction.CW);
-                box.inset(-2 * dp, -2 * dp);
-                float ph = moving && motion() ? seconds() * 2.2f : 0, surface = h - h * Math.min(1, level);
-                liquid.rewind();
-                liquid.moveTo(0, h);
-                for (float x = 0; x <= w + 6 * dp; x += 6 * dp) {
-                    float d = x / dp;
-                    liquid.lineTo(x, surface + dp * (float) (Math.sin(d * 0.025 + ph) * 2.5 + Math.sin(d * 0.011 - ph * 0.7) * 1.5));
-                }
-                liquid.lineTo(w + 6 * dp, h);
-                liquid.close();
-                // Pale enough that text on top stays readable.
-                int a = Look.mix(look.mist, Look.RASPBERRY, 0.42f), b = Look.mix(look.mist, Look.LAGOON, 0.42f);
-                Paint p = paint(-1);
-                p.setShader(new LinearGradient(w * (share - 0.12f), 0, w * (share + 0.12f), 0, share <= 0.01f ? b : a, share >= 0.99f ? a : b, Shader.TileMode.CLAMP));
-                c.save();
-                c.clipPath(shape);
-                c.drawPath(liquid, p);
-                c.drawPath(liquid, line(look.shine(200), 1.5f * dp));
-                c.restore();
-            }
-            c.drawRoundRect(box, r, r, line(Look.fade(look.ink, 0.2f), 1.2f * dp));
-            box.inset(2.2f * dp, 2.2f * dp);
-            c.drawRoundRect(box, r - 2 * dp, r - 2 * dp, line(look.shine(210), 1.6f * dp));
-            if (level > 0 && moving && motion()) postInvalidateOnAnimation();
+            c.restore();
+            if (t < 1) postInvalidateOnAnimation();
         }
     }
 
@@ -180,6 +101,7 @@ final class Parts {
         private float at;
         private float downX, downAt;
         private boolean dragging;
+        private long drawn;
 
         Valve(Context c, Look look, int color, String label, boolean on) {
             super(c);
@@ -218,7 +140,7 @@ final class Parts {
                         cancelTap(e);
                     }
                     if (dragging) {
-                        at = Math.max(0, Math.min(1, downAt + (e.getX() - downX) / (24 * look.dp)));
+                        at = Math.max(0, Math.min(1, downAt + (e.getX() - downX) / ((Look.SWITCH_WIDTH - Look.SWITCH_HEIGHT) * look.dp)));
                         invalidate();
                         return true;
                     }
@@ -247,42 +169,26 @@ final class Parts {
         }
 
         @Override protected void onMeasure(int w, int h) {
-            setMeasuredDimension(look.px(64), look.px(48));
+            setMeasuredDimension(look.px(Look.SWITCH_WIDTH), look.px(Look.TOUCH));
         }
 
         @Override protected void onDraw(Canvas c) {
-            float dp = look.dp, cx = getWidth() / 2f, cy = getHeight() / 2f, to = isChecked() ? 1 : 0;
+            float dp = look.dp, w = getWidth(), cy = getHeight() / 2f, half = Look.SWITCH_HEIGHT / 2 * dp, to = isChecked() ? 1 : 0;
+            long now = SystemClock.uptimeMillis();
+            float step = (now - drawn) / (float) Look.EASE;
+            if (step > 0.2f) step = 0.08f; // the first frame after a rest
+            drawn = now;
             if (dragging) to = at;
-            else at = motion() && Math.abs(to - at) > 0.02f ? at + (to - at) * 0.3f : to;
-            c.drawRoundRect(cx - 26 * dp, cy - 14 * dp, cx + 26 * dp, cy + 14 * dp, 14 * dp, 14 * dp, paint(Look.mix(look.dark ? 0xFF44646C : 0xFF9EB4B8, color, at)));
-            c.drawCircle(cx + (at * 24 - 12) * dp, cy, 10.5f * dp, paint(-1));
-            if (isFocused()) c.drawRoundRect(cx - 29 * dp, cy - 17 * dp, cx + 29 * dp, cy + 17 * dp, 17 * dp, 17 * dp, line(look.ink, 2 * dp));
+            else at = !motion() || Math.abs(to - at) <= step ? to : at + Math.signum(to - at) * step;
+            c.drawRoundRect(0, cy - half, w, cy + half, half, half, paint(Look.mix(look.off, color, at)));
+            c.drawCircle(half + at * (w - 2 * half), cy, half - 4 * dp, paint(look.ground));
+            if (isFocused()) {
+                Paint p = paint(look.ink);
+                p.setStyle(Paint.Style.STROKE);
+                p.setStrokeWidth(2 * dp);
+                c.drawRoundRect(dp, cy - half - 3 * dp, w - dp, cy + half + 3 * dp, half, half, p);
+            }
             if (at != to) postInvalidateOnAnimation();
-        }
-    }
-
-    /** A small vial showing how much of a file has arrived. */
-    static final class Vial extends View {
-        private final Look look;
-        private float level;
-        private int color;
-
-        Vial(Context c, Look look) {
-            super(c);
-            this.look = look;
-        }
-
-        void set(float level, int color) {
-            this.level = level;
-            this.color = color;
-            invalidate();
-        }
-
-        @Override protected void onDraw(Canvas c) {
-            float d = look.dp, w = getWidth(), h = getHeight();
-            c.drawRoundRect(0, 0, w, h, w / 2, w / 2, paint(look.shine(150)));
-            if (level > 0) c.drawRoundRect(2 * d, h - 2 * d - Math.max(5 * d, (h - 4 * d) * Math.min(1, level)), w - 2 * d, h - 2 * d, 3 * d, 3 * d, paint(color));
-            c.drawRoundRect(d / 2, d / 2, w - d / 2, h - d / 2, w / 2, w / 2, line(Look.fade(look.ink, 0.3f), d));
         }
     }
 
@@ -314,7 +220,7 @@ final class Parts {
         @Override protected void onDraw(Canvas c) {
             float d = look.dp;
             c.translate(getWidth() / 2f, getHeight() / 2f);
-            Paint p = paint(look.soft);
+            Paint p = paint(look.ink);
             Path t = new Path();
             switch (glyph) {
                 case PAUSE:
@@ -329,8 +235,17 @@ final class Parts {
                     c.drawPath(t, p);
                     break;
                 case OPEN:
-                    c.drawRoundRect(-9 * d, -7 * d, 0, 0, 2 * d, 2 * d, p);
-                    c.drawRoundRect(-9 * d, -4.5f * d, 9 * d, 7.5f * d, 2 * d, 2 * d, p);
+                    p.setStyle(Paint.Style.STROKE);
+                    p.setStrokeWidth(1.7f * d);
+                    p.setStrokeJoin(Paint.Join.ROUND);
+                    t.moveTo(-9 * d, -7 * d);
+                    t.lineTo(-3 * d, -7 * d);
+                    t.lineTo(-0.5f * d, -4.5f * d);
+                    t.lineTo(9 * d, -4.5f * d);
+                    t.lineTo(9 * d, 7.5f * d);
+                    t.lineTo(-9 * d, 7.5f * d);
+                    t.close();
+                    c.drawPath(t, p);
                     break;
                 default:
                     for (int i = -1; i < 2; i++) c.drawCircle(0, i * 6 * d, 2 * d, p);

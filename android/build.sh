@@ -24,7 +24,7 @@ for t in ${TARGETS:-aarch64-linux-android armv7-linux-androideabi x86_64-linux-a
   mkdir -p "$OUT/apk/lib/$abi"; cp "target/$t/release/libnetfuse.so" "$OUT/apk/lib/$abi/"
 done
 
-cp assets/VarelaRound-Regular.ttf assets/OFL.txt "$OUT/assets/"
+cp assets/InstrumentSans-*.ttf assets/OFL.txt "$OUT/assets/"
 "$BT/aapt2$EXE" compile --dir android/res -o "$OUT/res.zip"
 "$BT/aapt2$EXE" link -o "$OUT/base.apk" -I "$JAR" --manifest android/AndroidManifest.xml -A "$OUT/assets" \
   --java "$OUT/gen" --custom-package app.netfuse --min-sdk-version 24 --target-sdk-version 34 \

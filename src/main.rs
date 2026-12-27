@@ -8,12 +8,11 @@ use std::sync::{mpsc, Arc, RwLock};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 use netfuse::store::{self, Status, Store};
-use theme::{alert, ink, soft, Glyph};
+use theme::{ink, soft, Glyph};
 
-/// Below this width the link box gets a line to itself.
-const ONE_ROW: f32 = 560.0;
-/// Below this window width the list moves under the main view.
-const SIDE_BY_SIDE: f32 = 960.0;
+/// How long news and test results stay before the folder shows again.
+const NEWS: Duration = Duration::from_secs(12);
+const TESTED: Duration = Duration::from_secs(60);
 const BROWSING: &str = "Use both connections for browsing";
 
 /// Why a running download was told to stop.
@@ -31,8 +30,9 @@ struct Job {
     /// Bytes already present when this run began.
     had: Option<u64>,
     stop: Option<Stop>,
-    /// Each link's byte count at the start, to tell their shares apart.
-    before: Vec<(Arc<Link>, u64)>,
+    /// Each link's count of file bytes at the start, and what earlier runs got.
+    kept: Vec<(Arc<Link>, u64)>,
+    begun: Option<store::Got>,
 }
 
 enum Action {
@@ -49,9 +49,6 @@ struct App {
     links: proxy::Links,
     /// Last byte count and current speed in bytes/s, matched to `links`.
     speeds: Vec<(u64, f64)>,
-    /// Fastest single link so far in bytes/s; a tube is full at this speed.
-    fastest: f64,
-    motion: bool,
     sampled: Instant,
     scanned: Instant,
     stored: Instant,
@@ -60,11 +57,13 @@ struct App {
     downloads: PathBuf,
     job: Option<Job>,
     message: Option<(bool, String)>, // (is an error, text)
+    /// The message on screen and when it appeared.
+    news: (Option<String>, Instant),
     boost: Option<proxy::Proxy>,
     picking: Option<mpsc::Receiver<Option<PathBuf>>>,
     testing: Option<JoinHandle<std::io::Result<speedtest::Outcome>>>,
-    /// Speed in bytes/s and data used.
-    tested: Option<(f64, u64)>,
+    /// Speed in bytes/s, data used and when.
+    tested: Option<(f64, u64, Instant)>,
     window: Option<isize>,
 }
 
@@ -74,8 +73,6 @@ impl App {
         let mut app = Self {
             links: Arc::new(RwLock::new(vec![])),
             speeds: vec![],
-            fastest: 1_000_000.0,
-            motion: theme::motion_allowed(),
             sampled: Instant::now(),
             scanned: Instant::now(),
             stored: Instant::now(),
@@ -84,6 +81,7 @@ impl App {
             downloads: home.join("Downloads"),
             job: None,
             message: None,
+            news: (None, Instant::now()),
             boost: None,
             picking: None,
             testing: None,
@@ -136,7 +134,6 @@ impl App {
                     *speed = 0.0; // otherwise the fade never ends and keeps redrawing
                 }
                 *last = now;
-                self.fastest = self.fastest.max(*speed);
             }
         }
         if let Some(j) = &self.job {
@@ -147,6 +144,12 @@ impl App {
                 }
                 e.total = j.progress.total.load(Relaxed).max(e.total);
                 e.done = j.progress.done.load(Relaxed).max(if j.had.is_none() { e.done } else { 0 });
+                e.got = j.begun.map(|mut got| {
+                    for (l, kept) in &j.kept {
+                        got[kind(l) as usize] += l.kept.load(Relaxed) - kept;
+                    }
+                    got
+                });
                 if let Some(s) = j.progress.saved.lock().unwrap().as_ref() {
                     e.saved = Some(s.clone());
                 }
@@ -178,7 +181,7 @@ impl App {
             self.tested = match self.testing.take().unwrap().join() {
                 Ok(Ok(r)) => {
                     let sum: f64 = r.links.iter().map(|l| l.1).sum();
-                    Some((sum * 1.25e5, r.used))
+                    Some((sum * 1.25e5, r.used, Instant::now()))
                 }
                 Ok(Err(e)) => {
                     self.message = Some((true, format!("Speed test failed: {e}")));
@@ -212,13 +215,17 @@ impl App {
                 }
                 (_, Some(Stop::Pause)) => {
                     e.done = e.saved.as_ref().map_or(0, |s| s.done());
+                    e.got = e.begun();
                     e.set(Status::Paused);
                     next = false; // pausing should free the connection
+                    // Nothing more is coming, so don't let the speed fade slowly.
+                    self.speeds = self.links.read().unwrap().iter().map(|l| (l.bytes.load(Relaxed), 0.0)).collect();
                 }
                 (_, Some(Stop::Cancel)) => drop_partial(e),
                 (Ok(Err(error)), None) => {
                     e.done = e.saved.as_ref().map_or(0, |s| s.done());
-                    self.message = Some((true, format!("{} stopped: {error}", e.name)));
+                    e.got = e.begun();
+                    self.message = Some((true, format!("{} stopped. {}", e.name, store::plain(&error.to_string()))));
                     e.set(Status::Failed(error.to_string()));
                 }
                 (Err(_), None) => e.set(Status::Failed("unexpected error".into())),
@@ -237,13 +244,14 @@ impl App {
         }
         let Some(e) = self.store.entries.iter_mut().find(|e| e.status == Status::Waiting) else { return };
         e.set(Status::Active);
-        let (id, url, dir, saved) = (e.id, e.url.clone(), e.dir.clone(), e.saved.clone());
+        let (id, url, dir, saved, begun) = (e.id, e.url.clone(), e.dir.clone(), e.saved.clone(), e.begun());
         let links = self.links.read().unwrap().clone();
         let progress = Arc::new(download::Progress::default());
         self.message = None;
         self.job = Some(Job {
             id,
-            before: links.iter().map(|l| (l.clone(), l.bytes.load(Relaxed))).collect(),
+            kept: links.iter().map(|l| (l.clone(), l.kept.load(Relaxed))).collect(),
+            begun,
             progress: progress.clone(),
             thread: std::thread::spawn(move || download::download(&url, &dir, &links, 8, progress, saved)),
             started: Instant::now(),
@@ -294,7 +302,7 @@ impl App {
             Action::NewLink => {
                 let copied = clean(&clipboard().unwrap_or_default());
                 if !copied.starts_with("http") {
-                    self.message = Some((true, "Copy the new link first, then press New link.".into()));
+                    self.message = Some((true, "Copy the new link first, then choose this again.".into()));
                     return;
                 }
                 e.url = copied;
@@ -315,9 +323,9 @@ impl App {
         self.pump();
     }
 
-    fn total_speed(&self) -> f32 {
+    fn total_speed(&self) -> f64 {
         let links = self.links.read().unwrap();
-        links.iter().zip(&self.speeds).filter(|(l, _)| l.is_enabled()).map(|(_, s)| s.1).sum::<f64>() as f32
+        links.iter().zip(&self.speeds).filter(|(l, _)| l.is_enabled()).map(|(_, s)| s.1).fold(0.0, |a, b| a + b)
     }
 
     fn set_boost(&mut self, on: bool) {
@@ -347,12 +355,6 @@ impl App {
         format!("{n} {unit}")
     }
 
-    fn pick_unit(&mut self, ui: &mut egui::Ui) {
-        if theme::choice(ui, ["MB/s", "Mbps"], &mut self.store.mbps) {
-            self.persist();
-        }
-    }
-
     fn start_test(&mut self) {
         let links: Vec<_> = self.links.read().unwrap().iter().filter(|l| l.is_enabled()).cloned().collect();
         self.tested = None;
@@ -360,234 +362,191 @@ impl App {
         self.testing = Some(std::thread::spawn(move || speedtest::run(&links)));
     }
 
-    /// `height` is what the window offers; the streams stretch to use it.
-    fn draw(&mut self, ui: &mut egui::Ui, height: f32) {
-        let links = self.links.read().unwrap().clone();
-        let colors = colors(&links);
-        let time = ui.input(|i| i.time) as f32;
-        let width = ui.available_width();
-        let tank_height = if width < ONE_ROW { 210.0 } else { 158.0 };
-        let hero_height = (height - tank_height - 58.0).clamp(270.0, 620.0);
-        let (hero, _) = ui.allocate_exact_size(vec2(width, hero_height), egui::Sense::hover());
-        let (tank, _) = ui.allocate_exact_size(vec2(width, tank_height), egui::Sense::hover());
-        self.draw_streams(ui, hero, &links, &colors, time);
-        self.draw_tank(ui, tank, &links, &colors, time);
-        ui.add_space(20.0);
-        self.draw_settings(ui);
+    fn show(&mut self, message: Option<(bool, String)>) {
+        self.message = message;
     }
 
-    fn draw_streams(&mut self, ui: &mut egui::Ui, hero: Rect, links: &[Arc<Link>], colors: &[Color32], time: f32) {
-        // Always at least two places, so a missing connection shows as a gap to fill.
-        let places = links.len().max(2);
-        let x_of = |i: usize| hero.left() + hero.width() * (0.17 + 0.66 * i as f32 / (places - 1) as f32);
-        let lane = |i: usize| hero.center().x + (i as f32 - (places - 1) as f32 / 2.0) * theme::TUBE;
-        // Type grows with the room it has, limited by the tighter direction.
-        let scale = (hero.width() / 800.0).min(hero.height() / 318.0).clamp(0.62, 1.45);
-        let title = (21.0 * scale).max(16.0);
-        let normal = (16.0 * scale).clamp(13.5, 19.0);
-        let mouth = hero.top() + title * 1.25 + normal * 1.3 + 38.0;
-
-        for i in 0..places {
-            let color = colors.get(i).copied().unwrap_or(soft());
-            let on = links.get(i).is_some_and(|l| l.is_enabled());
-            if on {
-                theme::glow(ui.painter(), pos2(x_of(i), mouth + 50.0), 230.0 * scale, color.gamma_multiply(0.20));
-            }
-            let speed = if on { self.speeds[i].1 } else { 0.0 };
-            let want = (speed / self.fastest).sqrt() as f32;
-            let fill = ui.ctx().animate_value_with_time(egui::Id::unique(("fill", i)), want, 0.5);
-            let phase = if self.motion { time * 7.0 } else { 0.0 };
-            let path = theme::tube_path(pos2(x_of(i), mouth), pos2(lane(i), hero.bottom() - 22.0), 24.0);
-            theme::tube(ui.painter(), &path, color, fill, phase, !on);
-        }
-
-        for i in 0..places {
-            let area = Rect::from_min_size(pos2(x_of(i) - hero.width() * 0.16, hero.top()), vec2(hero.width() * 0.32, 130.0));
-            let ui = &mut ui.new_child(UiBuilder::new().id_salt(("place", i)).max_rect(area).layout(Layout::top_down(Align::Center)));
-            let Some(link) = links.get(i) else {
-                ui.label(RichText::new("Add a connection").size(title));
-                // Offer whichever kind is missing; with nothing at all, one of each.
-                let (hint, more) = if links.iter().any(|l| phone(l).is_some()) || (links.is_empty() && i > 0) {
-                    ("Join your home Wi-Fi", "Use the Wi-Fi icon in the Windows taskbar.")
-                } else {
-                    ("Plug in a phone by USB and share its internet", "iPhone: turn on Personal Hotspot. It needs iTunes or Apple Devices on this PC.\nAndroid: turn on USB tethering in the hotspot settings.")
-                };
-                ui.label(RichText::new(hint).size(normal).color(soft())).on_hover_text(more);
-                continue;
-            };
-            let name = phone(link).unwrap_or(&link.name);
-            let mut on = link.is_enabled();
-            ui.add(egui::Label::new(RichText::new(name).size(title)).truncate()).on_hover_text(&link.description);
-            let status = if on { self.speed(self.speeds[i].1) } else { "Off".into() };
-            ui.label(RichText::new(status).size(normal).color(soft()));
-            ui.add_space(6.0);
-            if theme::valve(ui, &mut on, colors[i], name).changed() {
-                link.enabled.store(on, Relaxed);
-            }
-        }
-
-        // The total sits between the arms, or beside the outlet when they fill the row.
-        let total = ui.ctx().animate_value_with_time(egui::Id::unique("total"), self.total_speed(), 0.35);
-        let (total, unit) = store::speed(total as f64, self.store.mbps);
-        let center = if places == 2 { hero.center_top() + vec2(0.0, 40.0 * scale) } else { pos2(hero.center().x + 190.0, hero.bottom() - 150.0) };
-        ui.painter().text(center, egui::Align2::CENTER_CENTER, total, egui::FontId::proportional(64.0 * scale), ink());
-        let active = links.iter().filter(|l| l.is_enabled()).count();
-        let unit = if active > 1 { format!("{unit} together") } else { unit.into() };
-        ui.painter().text(center + vec2(0.0, 44.0 * scale), egui::Align2::CENTER_CENTER, unit, egui::FontId::proportional(normal), soft());
-
-        let area = Rect::from_center_size(center + vec2(0.0, 44.0 * scale + 58.0), vec2(150.0, 80.0));
-        let ui = &mut ui.new_child(UiBuilder::new().id_salt("test").max_rect(area).layout(Layout::top_down(Align::Center)));
-        // A test during a download would only measure what is left over.
-        let ready = self.testing.is_none() && self.job.is_none() && active > 0;
-        let label = if self.testing.is_some() { "Testing" } else { "Test speed" };
-        let hint = "Takes 6 seconds and uses some mobile data, up to 80 MB per connection";
-        if ui.add_enabled_ui(ready, |ui| theme::small(ui, label)).inner.on_hover_text(hint).clicked() {
-            self.start_test();
-        }
-        let tested = self.tested.map(|(speed, used)| [format!("Tested at {}", self.speed(speed)), format!("Used {}", size(used as f64))]);
-        for line in tested.iter().flatten() {
-            ui.label(RichText::new(line).size(13.5).color(soft()));
-        }
+    /// The download the heading talks about: the running one, or else the one
+    /// paused last.
+    fn current(&self) -> Option<u64> {
+        let paused = || self.store.entries.iter().filter(|e| e.status == Status::Paused).max_by_key(|e| (e.when, e.id)).map(|e| e.id);
+        self.job.as_ref().map(|j| j.id).or_else(paused)
     }
 
-    fn draw_tank(&mut self, ui: &mut egui::Ui, rect: Rect, links: &[Arc<Link>], colors: &[Color32], time: f32) {
-        let (mut level, mut parts) = (0.0, vec![]);
-        if let Some(j) = &self.job {
-            let total = j.progress.total.load(Relaxed) as f32;
-            level = if total > 0.0 { j.progress.done.load(Relaxed) as f32 / total } else { 0.0 };
-            let got: Vec<(Color32, f32)> = j.before.iter().map(|(l, before)| {
-                let color = links.iter().position(|x| Arc::ptr_eq(x, l)).map_or(soft(), |i| colors[i]);
-                (color, (l.bytes.load(Relaxed) - before) as f32)
-            }).filter(|(_, n)| *n > 0.0).collect();
-            let sum: f32 = got.iter().map(|g| g.1).sum();
-            parts = got.into_iter().map(|(c, n)| (c, n / sum)).collect();
-            if parts.is_empty() {
-                parts.push((theme::done_color(), 1.0));
-            }
-        }
-        let moving = self.job.is_some() && self.motion;
-        theme::tank(ui.painter(), rect, level, &parts, moving.then_some(time * 2.5));
-
-        let inside = rect.shrink2(vec2(24.0, 24.0));
-        let ui = &mut ui.new_child(UiBuilder::new().id_salt("tank").max_rect(inside).layout(Layout::top_down(Align::Min)));
-        let mut go = false;
-        let narrow = rect.width() < ONE_ROW;
-        let row = if narrow { Layout::top_down(Align::Min) } else { Layout::left_to_right(Align::Center) };
-        ui.allocate_ui_with_layout(vec2(ui.available_width(), 44.0), row, |ui| {
-            let edit = egui::TextEdit::singleline(&mut self.url)
-                .hint_text(RichText::new("Paste a direct link to a file").color(soft()))
-                .font(egui::FontId::proportional(16.0))
-                .background_color(theme::field())
-                .margin(egui::Margin::symmetric(14, 12));
-            let r = ui.add(edit.desired_width(ui.available_width() - if narrow { 0.0 } else { 216.0 }));
-            go = r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
-            if narrow {
-                ui.add_space(4.0);
-            }
-            let mut paste = false;
+    fn link_row(&mut self, ui: &mut egui::Ui) {
+        let (mut go, mut paste) = (false, false);
+        ui.allocate_ui_with_layout(vec2(ui.available_width(), theme::TOUCH), Layout::right_to_left(Align::Center), |ui| {
+            // Drawn from the right, so the box gets the rest; Tab still goes left to right.
             let ready = !self.url.trim().is_empty();
-            let mut buttons = |ui: &mut egui::Ui| {
-                paste = theme::button(ui, "Paste", 76.0, false).clicked();
-                go |= ui.add_enabled_ui(ready, |ui| theme::button(ui, "Download", 120.0, true)).inner.clicked();
-            };
-            if narrow {
-                ui.horizontal(buttons);
-            } else {
-                buttons(ui);
-            }
-            r.context_menu(|ui| {
-                if ui.button("Paste").clicked() {
-                    paste = true;
-                    ui.close();
-                }
+            let buttons = 199.0;
+            let width = ui.available_width() - buttons;
+            ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                let r = theme::input(ui, &mut self.url, "Paste a direct link to a file", width);
+                go = r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+                r.context_menu(|ui| paste |= ui.button("Paste").clicked());
+                paste |= theme::button(ui, "Paste", false).clicked();
+                go |= ui.add_enabled_ui(ready, |ui| theme::button(ui, "Download", true)).inner.clicked();
             });
-            if paste {
-                match clipboard() {
-                    Some(text) => {
-                        self.url = clean(&text);
-                        self.message = None;
-                    }
-                    None => self.message = Some((true, "Nothing to paste. Copy a link first.".into())),
-                }
-            }
         });
+        if paste {
+            match clipboard() {
+                Some(text) => {
+                    self.url = clean(&text);
+                    self.message = None;
+                }
+                None => self.show(Some((true, "Nothing to paste. Copy a link first.".into()))),
+            }
+        }
         if go {
             self.submit();
         }
-        ui.add_space(14.0);
-        self.draw_status(ui, links);
     }
 
-    fn draw_status(&mut self, ui: &mut egui::Ui, links: &[Arc<Link>]) {
-        let mut action = None;
-        ui.allocate_ui_with_layout(vec2(ui.available_width(), 44.0), Layout::right_to_left(Align::Center), |ui| {
-            let text = if let Some(j) = &self.job {
-                if j.stop.is_none() {
-                    if theme::small(ui, "Cancel").clicked() {
-                        action = Some((j.id, Action::Cancel));
-                    }
-                    if theme::small(ui, "Pause").clicked() {
-                        action = Some((j.id, Action::Pause));
-                    }
-                }
-                RichText::new(status_line(j, links)).size(18.0)
-            } else if let Some((bad, text)) = &self.message {
-                let last = self.store.entries.iter().filter(|e| e.status == Status::Done).max_by_key(|e| (e.when, e.id)).map(|e| e.id);
-                if let (false, Some(id)) = (bad, last) {
-                    if theme::small(ui, "Show file").clicked() {
-                        action = Some((id, Action::Show));
-                    }
-                }
-                RichText::new(text).size(16.0).color(if *bad { alert() } else { ink() })
+    /// Says where files go. News takes its place for a few seconds.
+    fn folder_row(&mut self, ui: &mut egui::Ui) {
+        let news = self.message.as_ref().map(|m| m.1.clone());
+        if news != self.news.0 {
+            self.news = (news, Instant::now());
+        } else if self.news.1.elapsed() > NEWS {
+            self.message = None;
+        }
+        ui.allocate_ui_with_layout(vec2(ui.available_width(), theme::TOUCH), Layout::right_to_left(Align::Center), |ui| {
+            if ui.add_enabled_ui(self.picking.is_none(), |ui| theme::text_button(ui, "Change folder")).inner.clicked() {
+                self.pick_folder();
+            }
+            let line = if let Some((_, text)) = &self.message {
+                theme::text(text)
+            } else if let Some((speed, used, _)) = self.tested.filter(|t| t.2.elapsed() < TESTED) {
+                theme::text(format!("Tested at {}, using {} of data", self.speed(speed), size(used as f64)))
             } else {
-                if ui.add_enabled_ui(self.picking.is_none(), |ui| theme::small(ui, "Change folder")).inner.clicked() {
-                    self.pick_folder();
-                }
-                RichText::new(format!("Saves to {}", self.folder().display())).color(soft())
+                theme::text(format!("Saves to {}", self.folder().display())).color(soft())
             };
             ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
-                let hover = text.text().to_string();
-                ui.add(egui::Label::new(text).truncate()).on_hover_text(hover);
+                let hover = line.text().to_string();
+                ui.add(egui::Label::new(line).truncate()).on_hover_text(hover);
             });
         });
-        if let Some((id, action)) = action {
-            self.act(id, action);
-        }
     }
 
-    fn draw_settings(&mut self, ui: &mut egui::Ui) {
-        let narrow = ui.available_width() < ONE_ROW;
-        ui.horizontal(|ui| {
-            let mut on = self.boost.is_some();
-            let hint = "Shares websites and apps between them. Uses the Windows proxy setting until you switch it off or close NetFuse.";
-            if theme::valve(ui, &mut on, theme::done_color(), BROWSING).on_hover_text(hint).changed() {
-                self.set_boost(on);
+    fn panel(&mut self, ui: &mut egui::Ui, links: &[Arc<Link>]) {
+        const PAD: f32 = 20.0;
+        const NUMBER: f32 = 260.0;
+        let mut blocks: Vec<Block> = links.iter().enumerate().map(|(i, l)| Block::Link(i, kind(l))).collect();
+        blocks.sort_by_key(|b| matches!(b, Block::Link(_, k) if *k != Kind::Phone));
+        if !links.iter().any(|l| kind(l) == Kind::Phone) {
+            blocks.insert(0, Block::Add("Plug in a phone by USB and share its internet", "iPhone: turn on Personal Hotspot. It needs iTunes or Apple Devices on this PC.\nAndroid: turn on USB tethering in the hotspot settings."));
+        }
+        if links.iter().all(|l| kind(l) == Kind::Phone) {
+            blocks.push(Block::Add("Join your home Wi-Fi", "Use the Wi-Fi icon in the Windows taskbar."));
+        }
+        let inner = ui.available_width() - PAD * 2.0;
+        let wide = |b: &Block| if matches!(b, Block::Add(..)) { 366.0 } else { 318.0 };
+        let beside = inner >= NUMBER + blocks.iter().map(wide).sum::<f32>();
+        let top = 60.0;
+        let under = if beside { 0.0 } else { 8.0 + 48.0 * blocks.len() as f32 };
+        let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), PAD * 2.0 + top + under + 16.0 + theme::SPEED_BAR.0), egui::Sense::hover());
+        ui.painter().rect_filled(rect, theme::PANEL_RADIUS, theme::surface());
+        let inside = rect.shrink(PAD);
+
+        let (total, unit) = store::speed(self.total_speed(), self.store.mbps);
+        let active = links.iter().filter(|l| l.is_enabled()).count();
+        let number = Rect::from_min_size(inside.min, vec2(NUMBER, top));
+        cell(ui, number, "total", |ui| {
+            ui.spacing_mut().item_spacing.x = 10.0;
+            let r = ui.add(egui::Label::new(RichText::new(total).font(theme::semibold(theme::SPEED)).color(ink())).extend());
+            let unit = if active > 1 { format!("{unit} together") } else { unit.into() };
+            // Set on the big number's baseline.
+            let line = Rect::from_min_max(pos2(r.rect.right() + 10.0, r.rect.bottom() - 34.0), pos2(number.right(), r.rect.bottom() - 6.0));
+            cell(ui, line, "unit", |ui| ui.add(egui::Label::new(theme::text(unit).color(soft())).extend()));
+        });
+
+        for (n, block) in blocks.iter().enumerate() {
+            let area = if beside {
+                let right = inside.right() - blocks[n + 1..].iter().map(wide).sum::<f32>();
+                Rect::from_min_max(pos2(right - wide(block) + 28.0, inside.top() + 6.0), pos2(right, inside.top() + 54.0))
+            } else {
+                Rect::from_min_size(inside.min + vec2(0.0, top + 8.0 + 48.0 * n as f32), vec2(inside.width(), 48.0))
+            };
+            self.block(ui, area, links, block);
+        }
+
+        let sum = self.total_speed();
+        let mut parts = [(theme::phone(), 0.0), (theme::wifi(), 0.0), (soft(), 0.0)];
+        for (l, s) in links.iter().zip(&self.speeds).filter(|(l, _)| sum > 0.0 && l.is_enabled()) {
+            parts[kind(l) as usize].1 += (s.1 / sum) as f32;
+        }
+        let bar = Rect::from_min_max(pos2(inside.left(), inside.bottom() - theme::SPEED_BAR.0), inside.max);
+        theme::bar(ui, bar, egui::Id::unique("speeds"), theme::SPEED_BAR.1, theme::control(), &parts);
+    }
+
+    /// One connection: square, name, speed and switch, or how to add it.
+    fn block(&mut self, ui: &mut egui::Ui, area: Rect, links: &[Arc<Link>], block: &Block) {
+        let (i, kind) = match *block {
+            Block::Link(i, kind) => (i, kind),
+            Block::Add(hint, more) => {
+                let (a, b) = area.split_top_bottom_at_fraction(0.5);
+                cell(ui, a, hint, |ui| ui.label(theme::label("Add a connection")).on_hover_text(more));
+                cell(ui, b, more, |ui| ui.add(egui::Label::new(theme::note(hint)).truncate()).on_hover_text(more));
+                return;
             }
-            let label = if ui.available_width() < 400.0 { "Use both for browsing" } else { BROWSING };
-            ui.label(RichText::new(label).size(15.5)).on_hover_text(hint);
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                let mut dark = self.store.dark;
-                if theme::valve(ui, &mut dark, theme::done_color(), "Dark").changed() {
-                    self.store.dark = dark;
-                    theme::set_dark(ui.ctx(), dark);
-                    if let Some(w) = self.window {
-                        theme::tint_title_bar(w);
-                    }
-                    self.persist();
-                }
-                ui.label(RichText::new("Dark").size(15.5));
-                if !narrow {
-                    ui.add_space(12.0);
-                    self.pick_unit(ui);
-                }
+        };
+        let link = &links[i];
+        let name = match kind {
+            Kind::Phone => "Phone by USB",
+            Kind::Wifi => "Wi-Fi",
+            Kind::Other => &link.name,
+        };
+        let ui = &mut ui.new_child(UiBuilder::new().id_salt(("link", i)).max_rect(area).layout(Layout::right_to_left(Align::Center)));
+        let mut on = link.is_enabled();
+        if theme::switch(ui, &mut on, kind.color(), name).changed() {
+            link.enabled.store(on, Relaxed);
+        }
+        let speed = if on { self.speeds[i].1 } else { 0.0 };
+        ui.add(egui::Label::new(theme::text(self.speed(speed))).extend());
+        ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+            ui.spacing_mut().item_spacing.x = 10.0;
+            let (square, _) = ui.allocate_exact_size(vec2(12.0, 12.0), egui::Sense::hover());
+            ui.painter().rect_filled(square, 2.0, kind.color());
+            ui.add(egui::Label::new(theme::label(name)).truncate()).on_hover_text(&link.description);
+        });
+    }
+
+    fn heading(&mut self, ui: &mut egui::Ui, links: &[Arc<Link>]) {
+        let current = self.current();
+        let stopping = self.job.as_ref().and_then(|j| j.stop);
+        let state = match (&self.job, stopping) {
+            (_, Some(Stop::Pause)) => "Pausing".into(),
+            (_, Some(Stop::Cancel)) => "Cancelling".into(),
+            _ if !links.iter().any(|l| l.is_enabled()) => "No connection on".into(),
+            (Some(j), _) => time_left(j, links),
+            _ if current.is_some() => "Paused".into(),
+            _ => String::new(),
+        };
+        let (mut clear, mut cancel) = (false, false);
+        ui.allocate_ui_with_layout(vec2(ui.available_width(), theme::TOUCH), Layout::right_to_left(Align::Center), |ui| {
+            let dots = theme::icon(ui, Glyph::Dots, "List options");
+            egui::Popup::menu(&dots).show(|ui| {
+                let any = self.store.entries.iter().any(|e| e.finished());
+                clear = ui.add_enabled(any, egui::Button::new("Clear finished")).on_hover_text("Your files stay where they are").clicked();
+            });
+            if current.is_some() && stopping.is_none() {
+                cancel = theme::button(ui, "Cancel download", false).clicked();
+            }
+            let room = ui.available_width() - 120.0;
+            if room > 40.0 && !state.is_empty() {
+                ui.allocate_ui_with_layout(vec2(room, theme::TOUCH), Layout::right_to_left(Align::Center), |ui| {
+                    ui.add(egui::Label::new(theme::text(&state).color(soft())).truncate()).on_hover_text(&state);
+                });
+            }
+            ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                ui.label(RichText::new("Downloads").font(theme::semibold(theme::HEADING)).color(ink()));
             });
         });
-        if narrow {
-            ui.add_space(8.0);
-            ui.horizontal(|ui| {
-                ui.label(RichText::new("Show speed in").size(15.5));
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| self.pick_unit(ui));
-            });
+        if clear {
+            self.clear_finished();
+        }
+        if let (true, Some(id)) = (cancel, current) {
+            self.act(id, Action::Cancel);
         }
     }
 
@@ -596,117 +555,252 @@ impl App {
         self.persist();
     }
 
-    /// One line of controls per file: the likely action, and a menu for the rest.
-    fn draw_list(&mut self, ui: &mut egui::Ui) {
+    fn table(&mut self, ui: &mut egui::Ui) {
+        if self.store.entries.is_empty() {
+            ui.add_space(12.0);
+            ui.label(theme::text("Paste a link above to start your first download").color(soft()));
+            return;
+        }
+        let cols = Columns::fit(ui.available_width() - 12.0); // room for the scroll bar
+        let (head, _) = ui.allocate_exact_size(vec2(ui.available_width(), 32.0), egui::Sense::hover());
+        for (range, title) in [(cols.name, "Name"), (cols.progress, "Progress"), (cols.phone, "From phone"), (cols.wifi, "From Wi-Fi"), (cols.size, "Size")] {
+            if range.1 > range.0 {
+                cell(ui, cols.rect(head, range), title, |ui| ui.label(theme::note(title)));
+            }
+        }
+        ui.painter().hline(head.x_range(), head.bottom(), egui::Stroke::new(1.0, theme::divider()));
         let mut action = None;
-        let mut clear = false;
-        ui.horizontal(|ui| {
-            ui.label(RichText::new("Downloads").size(19.0));
-            if self.store.entries.iter().any(|e| e.finished()) {
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    let dots = theme::icon(ui, Glyph::Dots, "List options");
-                    egui::Popup::menu(&dots).show(|ui| {
-                        clear = ui.button("Clear finished").on_hover_text("Your files stay where they are").clicked();
-                    });
-                });
+        egui::ScrollArea::vertical().id_salt("list").auto_shrink(false).show(ui, |ui| {
+            for e in self.store.entries.iter().rev() {
+                let stopping = self.job.as_ref().is_some_and(|j| j.id == e.id && j.stop.is_some());
+                if let Some(a) = ui.push_id(e.id, |ui| row(ui, e, &cols, stopping)).inner {
+                    action = Some((e.id, a));
+                }
             }
         });
-        ui.add_space(10.0);
-        if self.store.entries.is_empty() {
-            ui.label(RichText::new("Nothing yet").color(soft()));
-        }
-        let stopping = self.job.as_ref().filter(|j| j.stop.is_some()).map(|j| j.id);
-        for e in self.store.entries.iter().rev() {
-            let main: Option<(Glyph, &str, fn() -> Action)> = match &e.status {
-                _ if stopping == Some(e.id) => None,
-                Status::Active => Some((Glyph::Pause, "Pause", || Action::Pause)),
-                Status::Waiting => None,
-                Status::Paused => Some((Glyph::Play, "Resume", || Action::Resume)),
-                Status::Failed(_) => Some((Glyph::Play, "Try again", || Action::Resume)),
-                Status::Cancelled => Some((Glyph::Play, "Start again", || Action::Restart)),
-                Status::Done => Some((Glyph::Folder, "Show file", || Action::Show)),
-            };
-            ui.push_id(e.id, |ui| ui.allocate_ui_with_layout(vec2(ui.available_width(), 48.0), Layout::right_to_left(Align::Center), |ui| {
-                ui.spacing_mut().item_spacing.x = 2.0;
-                if stopping != Some(e.id) {
-                    let dots = theme::icon(ui, Glyph::Dots, "More");
-                    egui::Popup::menu(&dots).show(|ui| {
-                        if matches!(e.status, Status::Paused | Status::Failed(_))
-                            && ui.button("Continue with copied link").on_hover_text("For when the old link has expired. Copy a fresh one for the same file first.").clicked()
-                        {
-                            action = Some((e.id, Action::NewLink));
-                        }
-                        let (label, last) = if e.finished() { ("Remove from list", Action::Remove) } else { ("Cancel download", Action::Cancel) };
-                        if ui.button(label).clicked() {
-                            action = Some((e.id, last));
-                        }
-                    });
-                }
-                if let Some((glyph, label, make)) = main {
-                    if theme::icon(ui, glyph, label).clicked() {
-                        action = Some((e.id, make()));
-                    }
-                }
-                ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
-                    ui.spacing_mut().item_spacing.x = 12.0;
-                    let level = if e.total > 0 { e.done as f32 / e.total as f32 } else { 0.0 };
-                    let bad = matches!(e.status, Status::Failed(_));
-                    theme::vial(ui, level, if bad { alert() } else { theme::done_color() });
-                    ui.vertical(|ui| {
-                        ui.spacing_mut().item_spacing.y = 1.0;
-                        ui.add_space(5.0);
-                        let quiet = if e.status == Status::Cancelled { soft() } else { ink() };
-                        ui.add(egui::Label::new(RichText::new(&e.name).size(14.5).color(quiet)).truncate()).on_hover_text(&e.name);
-                        let (short, long) = detail(e);
-                        ui.add(egui::Label::new(RichText::new(short).size(12.5).color(if bad { alert() } else { soft() })).truncate()).on_hover_text(long);
-                    });
-                });
-            }));
-        }
-        if clear {
-            self.clear_finished();
-        }
         if let Some((id, action)) = action {
             self.act(id, action);
         }
     }
 
+    fn bottom_bar(&mut self, ui: &mut egui::Ui, bar: Rect, pad: f32, two: bool) {
+        ui.painter().rect_filled(bar, 0.0, theme::surface());
+        let inside = bar.shrink2(vec2(pad, 8.0));
+        let (first, second) = if two { inside.split_top_bottom_at_fraction(0.5) } else { (inside, inside) };
+        cell(ui, first, "browsing", |ui| {
+            let mut on = self.boost.is_some();
+            let hint = "Shares websites and apps between them. Uses the Windows proxy setting until you switch it off or close NetFuse.";
+            if theme::switch(ui, &mut on, ink(), BROWSING).on_hover_text(hint).changed() {
+                self.set_boost(on);
+            }
+            ui.label(theme::label(BROWSING)).on_hover_text(hint);
+        });
+        cell(ui, second, "options", |ui| {
+            // Placed by hand from the right, but drawn left to right for the Tab key.
+            if !two {
+                ui.add_space((ui.available_width() - 386.0).max(0.0));
+            }
+            // A test during a download would only measure what is left over.
+            let ready = self.testing.is_none() && self.job.is_none() && self.links.read().unwrap().iter().any(|l| l.is_enabled());
+            let name = if self.testing.is_some() { "Testing" } else { "Test speed" };
+            let hint = "Takes 6 seconds and uses some mobile data, up to 80 MB per connection";
+            if ui.add_enabled_ui(ready, |ui| theme::button(ui, name, false)).inner.on_hover_text(hint).clicked() {
+                self.start_test();
+            }
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                let mut dark = self.store.dark;
+                if theme::switch(ui, &mut dark, ink(), "Dark").changed() {
+                    self.store.dark = dark;
+                    theme::set_dark(ui.ctx(), dark);
+                    if let Some(w) = self.window {
+                        theme::tint_title_bar(w);
+                    }
+                    self.persist();
+                }
+                ui.label(theme::label("Dark"));
+                ui.add_space(4.0);
+                if theme::choice(ui, ["MB/s", "Mbps"], &mut self.store.mbps) {
+                    self.persist();
+                }
+            });
+        });
+    }
+
+    /// Everything stays in place except the table, which scrolls.
     fn frame(&mut self, ui: &mut egui::Ui) {
         self.tick();
         let all = ui.max_rect();
-        theme::background(ui.painter(), all);
-        if all.width() >= SIDE_BY_SIDE {
-            let pane = (all.width() * 0.27).clamp(280.0, 420.0);
-            let (left, right) = all.split_left_right_at_x(all.right() - pane);
-            let ui_left = &mut ui.new_child(UiBuilder::new().id_salt("left").max_rect(left));
-            ui_left.set_clip_rect(left);
-            egui::ScrollArea::vertical().id_salt("main").auto_shrink(false).show(ui_left, |ui| {
-                egui::Frame::new().inner_margin(28.0).show(ui, |ui| self.draw(ui, left.height() - 62.0));
-            });
-            theme::pane(ui.painter(), right);
-            let ui_right = &mut ui.new_child(UiBuilder::new().id_salt("right").max_rect(right));
-            ui_right.set_clip_rect(right);
-            egui::ScrollArea::vertical().id_salt("list").auto_shrink(false).show(ui_right, |ui| {
-                egui::Frame::new().inner_margin(egui::Margin { left: 22, right: 14, top: 24, bottom: 20 }).show(ui, |ui| self.draw_list(ui));
-            });
-        } else {
-            egui::ScrollArea::vertical().id_salt("main").auto_shrink(false).show(ui, |ui| {
-                let margin = if all.width() < 640.0 { 18.0 } else { 28.0 };
-                egui::Frame::new().inner_margin(margin).show(ui, |ui| {
-                    // Leaves the top of the list in view, so it is clear there is more.
-                    self.draw(ui, all.height() - margin - 150.0);
-                    ui.add_space(26.0);
-                    self.draw_list(ui);
-                });
-            });
-        }
-        // Full frame rate only while liquid is moving; otherwise four a second.
-        if self.motion && (self.job.is_some() || self.speeds.iter().any(|s| s.1 > 0.0)) {
-            ui.ctx().request_repaint();
-        } else {
-            ui.ctx().request_repaint_after(Duration::from_millis(250));
+        ui.painter().rect_filled(all, 0.0, theme::ground());
+        let pad = if all.width() < 640.0 { 20.0 } else { 32.0 };
+        let two = all.width() < 780.0;
+        let (top, bar) = all.split_top_bottom_at_y(all.bottom() - if two { 108.0 } else { 60.0 });
+        let main = Rect::from_min_max(top.min + vec2(pad, 8.0), pos2(top.right() - pad, top.bottom()));
+        let links = self.links.read().unwrap().clone();
+        ui.scope_builder(UiBuilder::new().id_salt("main").max_rect(main).layout(Layout::top_down(Align::Min)), |ui| {
+            self.link_row(ui);
+            self.folder_row(ui);
+            ui.add_space(8.0);
+            self.panel(ui, &links);
+            ui.add_space(16.0);
+            self.heading(ui, &links);
+            self.table(ui);
+        });
+        self.bottom_bar(ui, bar, pad, two);
+        ui.ctx().request_repaint_after(Duration::from_millis(250));
+    }
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Kind {
+    Phone,
+    Wifi,
+    Other,
+}
+
+impl Kind {
+    /// Anything that is neither, such as a network cable, stays grey.
+    fn color(self) -> Color32 {
+        match self {
+            Kind::Phone => theme::phone(),
+            Kind::Wifi => theme::wifi(),
+            Kind::Other => soft(),
         }
     }
+}
+
+enum Block {
+    Link(usize, Kind),
+    Add(&'static str, &'static str),
+}
+
+/// Where each column starts and ends. Empty ones don't fit the window.
+struct Columns {
+    name: (f32, f32),
+    progress: (f32, f32),
+    phone: (f32, f32),
+    wifi: (f32, f32),
+    size: (f32, f32),
+    actions: (f32, f32),
+}
+
+impl Columns {
+    fn fit(width: f32) -> Self {
+        let (progress, share, size) = match width {
+            w if w >= 860.0 => (210.0, 100.0, 92.0),
+            w if w >= 720.0 => (150.0, 92.0, 88.0),
+            w if w >= 540.0 => (150.0, 0.0, 88.0),
+            _ => (104.0, 0.0, 0.0),
+        };
+        let mut right = width;
+        let mut take = |w: f32| {
+            right -= w;
+            (right, right + (w - 16.0).max(0.0))
+        };
+        let actions = take(156.0);
+        let (size, wifi, phone, progress) = (take(size), take(share), take(share), take(progress));
+        Self { name: (0.0, right - 16.0), progress, phone, wifi, size, actions: (actions.0, width) }
+    }
+
+    fn rect(&self, row: Rect, (from, to): (f32, f32)) -> Rect {
+        Rect::from_x_y_ranges(row.left() + from..=row.left() + to, row.y_range())
+    }
+}
+
+/// A piece of the window that lays its contents out in a centred line.
+fn cell<R>(ui: &mut egui::Ui, rect: Rect, salt: &str, add: impl FnOnce(&mut egui::Ui) -> R) -> R {
+    add(&mut ui.new_child(UiBuilder::new().id_salt(salt).max_rect(rect).layout(Layout::left_to_right(Align::Center))))
+}
+
+fn row(ui: &mut egui::Ui, e: &store::Entry, cols: &Columns, stopping: bool) -> Option<Action> {
+    let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), theme::ROW), egui::Sense::hover());
+    if !ui.is_rect_visible(rect) && ui.memory(|m| m.focused()).is_none() {
+        return None;
+    }
+    ui.painter().hline(rect.x_range(), rect.bottom() - 0.5, egui::Stroke::new(1.0, theme::divider()));
+    let known = e.total > 0;
+    let level = if known { (e.done as f64 / e.total as f64).min(1.0) } else { 0.0 };
+
+    let name = cols.rect(rect, cols.name);
+    let title = |ui: &mut egui::Ui| {
+        let hover = if e.status == Status::Done { format!("{}\nDownloaded {}", e.name, store::ago(e.when)) } else { e.name.clone() };
+        ui.add(egui::Label::new(theme::label(&e.name)).truncate()).on_hover_text(hover);
+    };
+    match detail(e) {
+        Some((short, long)) => {
+            cell(ui, Rect::from_min_max(name.min + vec2(0.0, 9.0), pos2(name.right(), name.top() + 31.0)), "name", title);
+            cell(ui, Rect::from_min_max(name.min + vec2(0.0, 31.0), pos2(name.right(), name.top() + 51.0)), "state", |ui| {
+                ui.add(egui::Label::new(theme::note(short)).truncate()).on_hover_text(long);
+            });
+        }
+        None => cell(ui, name, "name", title),
+    }
+
+    let area = cols.rect(rect, cols.progress);
+    let bar = Rect::from_min_max(pos2(area.left(), area.center().y - theme::FILE_BAR.0 / 2.0), pos2(area.right() - 48.0, area.center().y + theme::FILE_BAR.0 / 2.0));
+    let part = |n: u64| if known { (n as f64 / e.total as f64) as f32 } else { 0.0 };
+    let parts = match e.got {
+        Some(got) => [(theme::phone(), part(got[0])), (theme::wifi(), part(got[1])), (soft(), part(got[2]))],
+        None => [(theme::phone(), 0.0), (theme::wifi(), 0.0), (soft(), level as f32)], // not known, so neither colour
+    };
+    theme::bar(ui, bar, ui.scope_id().with("bar"), theme::FILE_BAR.1, theme::track(), &parts);
+    let percent = Rect::from_min_max(pos2(area.right() - 40.0, area.top() - 1.0), area.max - vec2(0.0, 1.0));
+    cell(ui, percent, "percent", |ui| ui.add(egui::Label::new(theme::note(format!("{:.0}%", (level * 100.0).floor()))).extend()));
+
+    for (range, salt, bytes) in [(cols.phone, "phone", e.got.map(|g| g[0])), (cols.wifi, "wifi", e.got.map(|g| g[1])), (cols.size, "size", known.then_some(e.total))] {
+        if range.1 > range.0 {
+            cell(ui, cols.rect(rect, range), salt, |ui| {
+                let r = ui.add(egui::Label::new(theme::text(bytes.map_or("–".into(), |b| size(b as f64)))).extend());
+                if bytes.is_none() && salt != "size" && e.done > 0 {
+                    r.on_hover_text("This file was started before NetFuse recorded this");
+                }
+            });
+        }
+    }
+    if stopping {
+        return None;
+    }
+
+    let mut action = None;
+    let area = cols.rect(rect, cols.actions);
+    let failed = matches!(e.status, Status::Failed(_));
+    let main: Option<(Glyph, &str, Action)> = match &e.status {
+        Status::Active => Some((Glyph::Pause, "Pause", Action::Pause)),
+        Status::Paused => Some((Glyph::Play, "Resume", Action::Resume)),
+        Status::Cancelled => Some((Glyph::Play, "Start again", Action::Restart)),
+        Status::Done => Some((Glyph::Folder, "Open folder", Action::Show)),
+        Status::Waiting | Status::Failed(_) => None,
+    };
+    if failed {
+        let place = Rect::from_min_max(pos2(area.right() - theme::TOUCH - 104.0, area.top()), area.max);
+        cell(ui, place, "again", |ui| {
+            if theme::button(ui, "Try again", false).clicked() {
+                action = Some(Action::Resume);
+            }
+        });
+    } else if let Some((glyph, name, act)) = main {
+        let place = Rect::from_min_max(pos2(area.right() - theme::TOUCH * 2.0 - 4.0, area.top()), area.max);
+        cell(ui, place, "main", |ui| {
+            if theme::icon(ui, glyph, name).clicked() {
+                action = Some(act);
+            }
+        });
+    }
+    let place = Rect::from_min_max(pos2(area.right() - theme::TOUCH, area.top()), area.max);
+    cell(ui, place, "more", |ui| {
+        let dots = theme::icon(ui, Glyph::Dots, &format!("More for {}", e.name));
+        egui::Popup::menu(&dots).show(|ui| {
+            if (failed || e.status == Status::Paused)
+                && ui.button("Continue with copied link").on_hover_text("For when the old link has expired. Copy a fresh one for the same file first.").clicked()
+            {
+                action = Some(Action::NewLink);
+            }
+            let (label, last) = if e.finished() { ("Remove from list", Action::Remove) } else { ("Cancel download", Action::Cancel) };
+            if ui.button(label).clicked() {
+                action = Some(last);
+            }
+        });
+    });
+    action
 }
 
 impl eframe::App for App {
@@ -744,6 +838,7 @@ fn drop_partial(e: &mut store::Entry) {
         s.discard();
     }
     e.done = 0;
+    e.got = None;
     e.set(Status::Cancelled);
 }
 
@@ -756,66 +851,46 @@ fn clean(url: &str) -> String {
     url.trim().trim_matches('"').replace("&amp;", "&")
 }
 
-fn status_line(j: &Job, links: &[Arc<Link>]) -> String {
-    match j.stop {
-        Some(Stop::Pause) => return "Pausing".into(),
-        Some(Stop::Cancel) => return "Cancelling".into(),
-        None => {}
-    }
+fn time_left(j: &Job, links: &[Arc<Link>]) -> String {
     let (done, total) = (j.progress.done.load(Relaxed) as f64, j.progress.total.load(Relaxed) as f64);
     if total == 0.0 {
         return if done > 0.0 { format!("{} so far", size(done)) } else { "Contacting the server".into() };
     }
     let speed = (done - j.had.unwrap_or(0) as f64) / j.started.elapsed().as_secs_f64().max(0.1);
-    let mut text = format!("{:.0}% of {}", done / total * 100.0, size(total));
-    if speed > 1_000.0 {
-        text += &format!(", about {} left", duration((total - done) / speed));
-    }
+    let mut text = if speed > 1_000.0 { format!("About {} left", duration((total - done) / speed)) } else { "Starting".into() };
     if !j.progress.combined.load(Relaxed) && links.iter().filter(|l| l.is_enabled()).count() > 1 {
         text += " (this server allows one connection)";
     }
     text
 }
 
-/// A short line for the list, and the full story for its tooltip.
-fn detail(e: &store::Entry) -> (String, String) {
-    let percent = format!("{:.0}%", e.done as f64 / e.total.max(1) as f64 * 100.0);
-    let of = if e.total > 0 { format!("{percent} of {}", size(e.total as f64)) } else { "Not started".into() };
-    let same = |s: String| (s.clone(), s);
+/// A short line under the name when there is something to say, and its tooltip.
+fn detail(e: &store::Entry) -> Option<(String, String)> {
+    let same = |s: &str| Some((s.to_string(), s.to_string()));
     match &e.status {
-        Status::Waiting => same("Waiting".into()),
-        Status::Active => same(of),
-        Status::Paused => (if e.total > 0 { format!("Paused at {percent}") } else { "Paused".into() }, of),
-        Status::Failed(why) if why.contains("expired") => (format!("Link expired at {percent}"), why.clone()),
-        Status::Failed(why) => (format!("Stopped at {percent}"), why.clone()),
-        Status::Cancelled => same("Cancelled".into()),
-        Status::Done => (size(e.total as f64), format!("Downloaded {}", store::ago(e.when))),
-    }
-}
-
-/// What to call a phone sharing its internet by USB; `None` for anything else.
-fn phone(link: &Link) -> Option<&'static str> {
-    let d = link.description.to_ascii_lowercase();
-    if d.contains("apple mobile device") {
-        Some("iPhone")
-    } else if ["remote ndis", "rndis", "usbncm", "usb ncm"].iter().any(|k| d.contains(k)) {
-        Some("Phone") // how Android appears; the maker's name isn't given
-    } else {
-        None
-    }
-}
-
-/// The first phone is raspberry; everything else takes the remaining colours.
-fn colors(links: &[Arc<Link>]) -> Vec<Color32> {
-    let first = links.iter().position(|l| phone(l).is_some());
-    let mut others = 0;
-    links.iter().enumerate().map(|(i, _)| {
-        if Some(i) == first {
-            return theme::link_color(true, 0);
+        Status::Waiting => same("Waiting for its turn"),
+        Status::Paused => same("Paused"),
+        Status::Cancelled => same("Cancelled"),
+        Status::Failed(why) if why.contains("expired") => {
+            Some((store::plain(why), "Copy a fresh link for the same file, then choose \"Continue with copied link\" in the menu.".into()))
         }
-        others += 1;
-        theme::link_color(false, others - 1)
-    }).collect()
+        Status::Failed(why) => Some((store::plain(why), why.clone())),
+        Status::Active | Status::Done => None,
+    }
+}
+
+/// What a connection is, from how Windows describes it.
+fn kind(link: &Link) -> Kind {
+    let d = link.description.to_ascii_lowercase();
+    let has = |list: &[&str]| list.iter().any(|k| d.contains(k));
+    // The last four are how Android appears.
+    if has(&["apple mobile device", "remote ndis", "rndis", "usbncm", "usb ncm"]) {
+        Kind::Phone
+    } else if link.name.to_ascii_lowercase().contains("wi-fi") || has(&["wi-fi", "wireless", "802.11", "wlan"]) {
+        Kind::Wifi
+    } else {
+        Kind::Other
+    }
 }
 
 fn size(bytes: f64) -> String {
@@ -856,8 +931,8 @@ fn only_copy(file: &Path) -> Option<std::fs::File> {
 fn main() -> eframe::Result {
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
-            .with_inner_size([1120.0, 610.0])
-            .with_min_inner_size([420.0, 460.0])
+            .with_inner_size([1120.0, 680.0])
+            .with_min_inner_size([460.0, 560.0])
             .with_icon(eframe::icon_data::from_png_bytes(include_bytes!("../assets/icon.png")).unwrap_or_default()),
         ..Default::default()
     };
@@ -930,10 +1005,10 @@ mod tests {
 
         fn frame(&mut self, events: Vec<Event>) {
             self.time += 0.1;
-            let screen = Rect::from_min_size(Pos2::ZERO, vec2(1120.0, 610.0));
+            let screen = Rect::from_min_size(Pos2::ZERO, vec2(1120.0, 680.0));
             let input = RawInput { screen_rect: Some(screen), events, time: Some(self.time), ..Default::default() };
             let app = &mut self.app;
-            let _ = self.ctx.run_ui(input, |ui| app.frame(ui));
+            self.ctx.run_ui(input, |ui| app.frame(ui)).textures_delta.clear();
         }
 
         /// Clicks the control last drawn with this label.
@@ -997,29 +1072,27 @@ mod tests {
     }
 
     #[test]
-    fn recognises_phones() {
-        let named = |d: &str| Link::new("Ethernet 3", d, [127, 0, 0, 2].into(), 0);
-        for (description, name) in [
-            ("Apple Mobile Device Ethernet", Some("iPhone")),
-            ("Remote NDIS based Internet Sharing Device", Some("Phone")),
-            ("SAMSUNG Mobile USB Remote NDIS Network Device #2", Some("Phone")),
-            ("UsbNcm Host Device", Some("Phone")),
-            ("Realtek USB FE Family Controller", None),
-            ("Realtek RTL8822CE 802.11ac PCIe Adapter", None),
+    fn recognises_connections() {
+        for (name, description, want) in [
+            ("Ethernet 3", "Apple Mobile Device Ethernet", Kind::Phone),
+            ("Ethernet 3", "Remote NDIS based Internet Sharing Device", Kind::Phone),
+            ("Ethernet 3", "SAMSUNG Mobile USB Remote NDIS Network Device #2", Kind::Phone),
+            ("Ethernet 3", "UsbNcm Host Device", Kind::Phone),
+            ("Ethernet", "Realtek USB FE Family Controller", Kind::Other),
+            ("WLAN", "Realtek RTL8822CE 802.11ac PCIe Adapter", Kind::Wifi),
+            ("Wi-Fi 2", "Some adapter", Kind::Wifi),
         ] {
-            assert_eq!(phone(&named(description)), name, "{description}");
+            assert!(kind(&Link::new(name, description, [127, 0, 0, 2].into(), 0)) == want, "{description}");
         }
-        let c = colors(&[named("Wi-Fi"), named("UsbNcm Host Device"), named("Apple Mobile Device Ethernet")]);
-        assert!(c[0] != c[1] && c[1] != c[2] && c[0] != c[2]);
     }
 
     #[test]
     fn switches_and_paste() {
         let mut rig = Rig::new("switches");
         let links = rig.app.links.read().unwrap().clone();
-        rig.click("iPhone");
+        rig.click("Phone by USB");
         assert!(!links[0].is_enabled() && links[1].is_enabled());
-        rig.click("iPhone");
+        rig.click("Phone by USB");
         assert!(links[0].is_enabled());
         rig.click("Dark");
         assert!(rig.app.store.dark && Store::load(rig.dir.join("state.json")).dark);
@@ -1055,6 +1128,8 @@ mod tests {
         rig.until("paused", |a| a.job.is_none());
         assert_eq!(rig.app.store.entries[0].status, Status::Paused);
         assert_eq!(rig.app.store.entries[1].status, Status::Waiting);
+        rig.frame(vec![]);
+        assert_eq!(rig.app.speed(rig.app.total_speed()), "0.0 MB/s");
 
         let dir = rig.dir.clone();
         rig.reopen();
@@ -1071,6 +1146,8 @@ mod tests {
         let e = rig.app.store.entries[0].clone();
         assert_eq!(e.status, Status::Done);
         assert!(e.url.is_empty(), "the private link must not be kept");
+        let got = e.got.unwrap();
+        assert!(got.iter().sum::<u64>() == e.total && got[0] > 0 && got[1] > 0, "{got:?} of {}", e.total);
         assert!(std::fs::read(e.path.unwrap()).unwrap() == *body);
         rig.app.act(2, Action::Cancel);
         rig.app.clear_finished();
