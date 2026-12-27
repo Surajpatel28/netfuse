@@ -30,7 +30,7 @@ cp assets/VarelaRound-Regular.ttf assets/OFL.txt "$OUT/assets/"
   --java "$OUT/gen" --custom-package app.netfuse --min-sdk-version 24 --target-sdk-version 34 \
   --version-code "$CODE" --version-name "$VERSION" "$OUT/res.zip"
 "$JAVA_HOME/bin/javac$EXE" -encoding UTF-8 -nowarn -Xlint:-options --release 11 -classpath "$JAR" -d "$OUT/classes" \
-  $(find android/src "$OUT/gen" -name '*.java') 2>&1 | grep -v '^Note:' || true
+  $(find android/src "$OUT/gen" -name '*.java') 2>&1 | { grep -v '^Note:' || true; }
 "$JAVA_HOME/bin/java$EXE" -cp "$BT/lib/d8.jar" com.android.tools.r8.D8 --release --min-api 24 --lib "$JAR" \
   --output "$OUT/dex" $(find "$OUT/classes" -name '*.class')
 cp "$OUT/dex/classes.dex" "$OUT/apk/"

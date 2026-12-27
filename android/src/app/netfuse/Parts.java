@@ -14,7 +14,9 @@ import android.graphics.RectF;
 import android.graphics.Shader;
 import android.os.Build;
 import android.os.SystemClock;
+import android.view.MotionEvent;
 import android.view.View;
+import android.view.ViewConfiguration;
 import android.widget.CompoundButton;
 import android.widget.LinearLayout;
 
@@ -174,7 +176,10 @@ final class Parts {
     static final class Valve extends CompoundButton {
         private final Look look;
         private final int color;
+        /** Where the knob is: 0 is off and 1 is on. */
         private float at;
+        private float downX, downAt;
+        private boolean dragging;
 
         Valve(Context c, Look look, int color, String label, boolean on) {
             super(c);
@@ -191,13 +196,64 @@ final class Parts {
             return "android.widget.Switch";
         }
 
+        /** Without a built-in picture, Android doesn't know this needs redrawing. */
+        @Override public void setChecked(boolean on) {
+            super.setChecked(on);
+            invalidate();
+        }
+
+        /** The knob follows a finger; anything shorter than a drag is a tap. */
+        @Override public boolean onTouchEvent(MotionEvent e) {
+            switch (e.getActionMasked()) {
+                case MotionEvent.ACTION_DOWN:
+                    downX = e.getX();
+                    downAt = isChecked() ? 1 : 0;
+                    dragging = false;
+                    break;
+                case MotionEvent.ACTION_MOVE:
+                    if (!dragging && Math.abs(e.getX() - downX) > ViewConfiguration.get(getContext()).getScaledTouchSlop()) {
+                        dragging = true;
+                        downX = e.getX();
+                        getParent().requestDisallowInterceptTouchEvent(true); // or the page would scroll
+                        cancelTap(e);
+                    }
+                    if (dragging) {
+                        at = Math.max(0, Math.min(1, downAt + (e.getX() - downX) / (24 * look.dp)));
+                        invalidate();
+                        return true;
+                    }
+                    break;
+                case MotionEvent.ACTION_UP:
+                    if (dragging) {
+                        dragging = false;
+                        setChecked(at > 0.5f);
+                        return true;
+                    }
+                    break;
+                case MotionEvent.ACTION_CANCEL:
+                    dragging = false;
+                    invalidate();
+                    break;
+                default:
+            }
+            return super.onTouchEvent(e);
+        }
+
+        private void cancelTap(MotionEvent e) {
+            MotionEvent c = MotionEvent.obtain(e);
+            c.setAction(MotionEvent.ACTION_CANCEL);
+            super.onTouchEvent(c);
+            c.recycle();
+        }
+
         @Override protected void onMeasure(int w, int h) {
             setMeasuredDimension(look.px(64), look.px(48));
         }
 
         @Override protected void onDraw(Canvas c) {
             float dp = look.dp, cx = getWidth() / 2f, cy = getHeight() / 2f, to = isChecked() ? 1 : 0;
-            at = motion() && Math.abs(to - at) > 0.02f ? at + (to - at) * 0.3f : to;
+            if (dragging) to = at;
+            else at = motion() && Math.abs(to - at) > 0.02f ? at + (to - at) * 0.3f : to;
             c.drawRoundRect(cx - 26 * dp, cy - 14 * dp, cx + 26 * dp, cy + 14 * dp, 14 * dp, 14 * dp, paint(Look.mix(look.dark ? 0xFF44646C : 0xFF9EB4B8, color, at)));
             c.drawCircle(cx + (at * 24 - 12) * dp, cy, 10.5f * dp, paint(-1));
             if (isFocused()) c.drawRoundRect(cx - 29 * dp, cy - 17 * dp, cx + 29 * dp, cy + 17 * dp, 17 * dp, 17 * dp, line(look.ink, 2 * dp));

@@ -24,6 +24,7 @@ import android.provider.Settings;
 import android.text.InputType;
 import android.text.TextUtils;
 import android.view.Gravity;
+import android.view.MotionEvent;
 import android.view.View;
 import android.view.inputmethod.EditorInfo;
 import android.view.inputmethod.InputMethodManager;
@@ -50,6 +51,7 @@ public final class MainActivity extends Activity {
 
     private final Handler handler = new Handler(Looper.getMainLooper());
     private final Runnable tick = this::tick;
+    private final Runnable recolour = this::recolour;
     private Look look;
     private Parts.Streams streams;
     private Parts.Tank tank;
@@ -142,6 +144,11 @@ public final class MainActivity extends Activity {
         scroll.addView(frame);
         setContentView(scroll);
         box.clearFocus();
+    }
+
+    private void recolour() {
+        build(box.getText().toString());
+        refresh();
     }
 
     @Override public void onConfigurationChanged(android.content.res.Configuration c) {
@@ -265,8 +272,9 @@ public final class MainActivity extends Activity {
         Parts.Valve v = new Parts.Valve(this, look, Look.LAGOON, "Dark", dark);
         v.setOnCheckedChangeListener((b, on) -> {
             Core.setDark(on);
-            build(box.getText().toString());
-            refresh();
+            // Let the switch finish sliding before the colours change.
+            handler.removeCallbacks(recolour);
+            handler.postDelayed(recolour, Parts.motion() ? 220 : 0);
         });
         l.addView(v, margins(WRAP, WRAP, 4, 0));
         return l;
@@ -276,7 +284,18 @@ public final class MainActivity extends Activity {
         LinearLayout l = new LinearLayout(this);
         l.setGravity(Gravity.CENTER_VERTICAL);
         l.addView(look.text("Show speed in", 15.5f, look.ink), new LinearLayout.LayoutParams(0, WRAP, 1));
-        RadioGroup g = new RadioGroup(this);
+        RadioGroup g = new RadioGroup(this) {
+            private float downX;
+
+            /** Sliding across picks the side the finger ends on. */
+            @Override public boolean dispatchTouchEvent(MotionEvent e) {
+                if (e.getActionMasked() == MotionEvent.ACTION_DOWN) downX = e.getX();
+                boolean slid = e.getActionMasked() == MotionEvent.ACTION_UP && Math.abs(e.getX() - downX) > look.px(12);
+                boolean used = super.dispatchTouchEvent(e);
+                if (slid) check(e.getX() < getWidth() / 2f ? 1 : 2);
+                return used;
+            }
+        };
         g.setOrientation(LinearLayout.HORIZONTAL);
         g.setBackground(look.round(look.shine(look.dark ? 170 : 215), 20));
         boolean now = Core.see().optBoolean("mbps");
