@@ -19,7 +19,7 @@ final class Core {
 
     static synchronized void init(Context c) {
         if (started) return;
-        System.loadLibrary("netfuse");
+        System.loadLibrary("downdelta");
         File downloads = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS);
         start(new File(c.getFilesDir(), "state.json").getPath(), downloads.getPath());
         Net.init(c.getApplicationContext());

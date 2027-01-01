@@ -1,21 +1,21 @@
 [package]
-name = "netfuse"
-version = "0.5.0"
+name = "downdelta"
+version = "0.6.0"
 edition = "2021"
-description = "Download one file over two internet connections at once"
+description = "Download one file over all your internet connections at once"
 license = "MIT"
-repository = "https://github.com/Surajpatel28/netfuse"
+repository = "https://github.com/Surajpatel28/downdelta"
 
 [lib]
-name = "netfuse"
+name = "downdelta"
 path = "src/lib.rs"
 
 [[bin]]
-name = "netfuse"
+name = "downdelta"
 path = "src/main.rs"
 
 [[bin]]
-name = "netfuse-cli"
+name = "downdelta-cli"
 path = "src/bin/cli.rs"
 
 [dependencies]

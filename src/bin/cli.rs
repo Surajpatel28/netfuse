@@ -1,11 +1,11 @@
-use netfuse::{download, links, proxy::Proxy};
+use downdelta::{download, links, proxy::Proxy};
 use std::io::Write;
 use std::path::PathBuf;
 use std::sync::atomic::Ordering::Relaxed;
 use std::sync::{Arc, RwLock};
 use std::time::{Duration, Instant};
 
-const HELP: &str = "netfuse-cli links\nnetfuse-cli speed\nnetfuse-cli get URL [FOLDER] [CONNECTIONS_PER_LINK] [ONLY_THIS_CONNECTION]\nnetfuse-cli proxy [PORT]";
+const HELP: &str = "downdelta-cli links\ndowndelta-cli speed\ndowndelta-cli get URL [FOLDER] [CONNECTIONS_PER_LINK] [ONLY_THIS_CONNECTION]\ndowndelta-cli proxy [PORT]";
 
 fn main() {
     if let Err(e) = run() {
@@ -26,7 +26,7 @@ fn run() -> std::io::Result<()> {
     match args.first().map(String::as_str) {
         Some("links") => Ok(()),
         Some("speed") => {
-            let r = netfuse::speedtest::run(&found)?;
+            let r = downdelta::speedtest::run(&found)?;
             for (name, mbps) in &r.links {
                 println!("  {name:<16} {mbps:.1} Mbps");
             }

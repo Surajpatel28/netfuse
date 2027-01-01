@@ -708,6 +708,27 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "75b325c5dbd37f80359721ad39aca5a29fb04c89279657cffdda8736d0c0b9d2"
 
 [[package]]
+name = "downdelta"
+version = "0.6.0"
+dependencies = [
+ "arboard",
+ "eframe",
+ "jni 0.21.1",
+ "libc",
+ "native-tls",
+ "raw-window-handle",
+ "rfd",
+ "rustls",
+ "serde",
+ "serde_json",
+ "socket2",
+ "url",
+ "webpki-roots",
+ "windows-sys 0.101.0",
+ "winresource",
+]
+
+[[package]]
 name = "dpi"
 version = "0.1.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1723,27 +1744,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ee6cda3051665f1fb8d9e08fc35c96d5a244fb1be711a03b71118828afc9a873"
 dependencies = [
  "jni-sys 0.3.1",
-]
-
-[[package]]
-name = "netfuse"
-version = "0.5.0"
-dependencies = [
- "arboard",
- "eframe",
- "jni 0.21.1",
- "libc",
- "native-tls",
- "raw-window-handle",
- "rfd",
- "rustls",
- "serde",
- "serde_json",
- "socket2",
- "url",
- "webpki-roots",
- "windows-sys 0.101.0",
- "winresource",
 ]
 
 [[package]]

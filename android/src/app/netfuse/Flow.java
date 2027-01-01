@@ -125,7 +125,7 @@ final class Flow extends TextureView implements TextureView.SurfaceTextureListen
                 open(t);
                 resize(w, h);
             } catch (IOException | IllegalStateException e) {
-                Log.w("NetFuse", "liquid: " + e.getMessage()); // everything else still works
+                Log.w("DownDelta", "liquid: " + e.getMessage()); // everything else still works
                 program = 0;
             }
         });

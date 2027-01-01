@@ -1,4 +1,4 @@
-// The liquid in NetFuse, shared by the Windows and Android apps.
+// The liquid in DownDelta, shared by the Windows and Android apps.
 // Every shape is a distance field. Streams and the pool are joined with a smooth
 // minimum, then lit as rounded 3D bodies. Lengths are in points, y goes down.
 #ifdef GL_ES

@@ -39,15 +39,15 @@ public final class DownloadService extends Service {
             m.createNotificationChannel(new NotificationChannel("running", "Running downloads", NotificationManager.IMPORTANCE_LOW));
             m.createNotificationChannel(new NotificationChannel("ended", "Finished downloads", NotificationManager.IMPORTANCE_DEFAULT));
         }
-        awake = ((PowerManager) getSystemService(Context.POWER_SERVICE)).newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "netfuse:download");
+        awake = ((PowerManager) getSystemService(Context.POWER_SERVICE)).newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "downdelta:download");
         awake.acquire();
-        wifi = ((WifiManager) getApplicationContext().getSystemService(Context.WIFI_SERVICE)).createWifiLock(WifiManager.WIFI_MODE_FULL_HIGH_PERF, "netfuse:download");
+        wifi = ((WifiManager) getApplicationContext().getSystemService(Context.WIFI_SERVICE)).createWifiLock(WifiManager.WIFI_MODE_FULL_HIGH_PERF, "downdelta:download");
         wifi.acquire();
         Net.setBusy(true);
     }
 
     @Override public int onStartCommand(Intent i, int flags, int id) {
-        Notification n = running("NetFuse", "Starting", 0, true);
+        Notification n = running("DownDelta", "Starting", 0, true);
         if (Build.VERSION.SDK_INT >= 29) startForeground(RUNNING, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC);
         else startForeground(RUNNING, n);
         if (i != null && i.hasExtra("pause")) Core.send("pause", i.getLongExtra("pause", 0), "");

@@ -2,13 +2,13 @@
 mod flow;
 mod theme;
 use eframe::egui::{self, pos2, vec2, Align, Color32, Layout, Rect, RichText, UiBuilder};
-use netfuse::{download, links, links::Link, proxy, speedtest, sysproxy};
+use downdelta::{download, links, links::Link, proxy, speedtest, sysproxy};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering::Relaxed;
 use std::sync::{mpsc, Arc, RwLock};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
-use netfuse::store::{self, Status, Store};
+use downdelta::store::{self, Status, Store};
 use theme::{ink, soft, Glyph};
 
 /// How long news stays before the folder shows again.
@@ -650,7 +650,7 @@ impl App {
                 self.pick_folder();
             }
         });
-        option(ui, "Use both for browsing", "Shares websites and apps between your connections until you switch it off or close NetFuse. Uses the Windows proxy setting.", |ui| {
+        option(ui, "Use both for browsing", "Shares websites and apps between your connections until you switch it off or close DownDelta. Uses the Windows proxy setting.", |ui| {
             let mut on = self.boost.is_some();
             if theme::switch(ui, &mut on, theme::both(), BROWSING).changed() {
                 self.set_boost(on);
@@ -933,7 +933,7 @@ fn only_copy(file: &Path) -> Option<std::fs::File> {
     }
     let lock = std::fs::OpenOptions::new().write(true).create(true).truncate(false).share_mode(0).open(file.with_extension("lock"));
     if lock.is_err() {
-        let title: Vec<u16> = "NetFuse\0".encode_utf16().collect();
+        let title: Vec<u16> = "DownDelta\0".encode_utf16().collect();
         unsafe {
             let window = FindWindowW(std::ptr::null(), title.as_ptr());
             if !window.is_null() {
@@ -953,12 +953,15 @@ fn main() -> eframe::Result {
             .with_icon(eframe::icon_data::from_png_bytes(include_bytes!("../assets/icon.png")).unwrap_or_default()),
         ..Default::default()
     };
-    // NETFUSE_STATE keeps test runs away from the real download list.
-    let file = std::env::var_os("NETFUSE_STATE").map(PathBuf::from).unwrap_or_else(|| {
-        PathBuf::from(std::env::var_os("LOCALAPPDATA").unwrap_or_default()).join("NetFuse").join("state.json")
+    let local = PathBuf::from(std::env::var_os("LOCALAPPDATA").unwrap_or_default());
+    // DOWNDELTA_STATE keeps test runs away from the real download list.
+    let file = std::env::var_os("DOWNDELTA_STATE").map(PathBuf::from).unwrap_or_else(|| {
+        let file = local.join("DownDelta").join("state.json");
+        store::adopt(&local.join("NetFuse").join("state.json"), &file);
+        file
     });
     let Some(_lock) = only_copy(&file) else { return Ok(()) };
-    eframe::run_native("NetFuse", options, Box::new(|cc| {
+    eframe::run_native("DownDelta", options, Box::new(|cc| {
         let mut app = App::new(file);
         // Repairs the Windows setting if an earlier run was killed.
         if let Err(e) = sysproxy::repair() {
@@ -969,7 +972,7 @@ fn main() -> eframe::Result {
         if let Some(w) = app.window {
             theme::tint_title_bar(w);
         }
-        // `netfuse.exe LINK` opens and starts downloading straight away.
+        // `downdelta.exe LINK` opens and starts downloading straight away.
         if let Some(link) = std::env::args().nth(1) {
             app.url = link;
             app.submit();
@@ -993,7 +996,7 @@ mod tests {
 
     impl Rig {
         fn new(name: &str) -> Self {
-            let dir = std::env::temp_dir().join(format!("netfuse-ui-{}-{name}", std::process::id()));
+            let dir = std::env::temp_dir().join(format!("downdelta-ui-{}-{name}", std::process::id()));
             let ctx = egui::Context::default();
             theme::install(&ctx, false);
             let mut rig = Self { ctx, app: Self::app(&dir), dir, time: 0.0 };

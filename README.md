@@ -1,10 +1,10 @@
 <img src="assets/icon.png" width="72" alt="">
 
-# NetFuse
+# DownDelta
 
-Download one file over two internet connections at once. On Windows, NetFuse adds your home Wi-Fi and a USB-tethered phone together. On Android, it adds the phone's own Wi-Fi and mobile data. It is written in Rust.
+Download one file over all your internet connections at once. Like the channels of a river delta run backwards, they join into one. On Windows, DownDelta adds your home Wi-Fi, a USB-tethered phone and a network cable together. On Android, it adds the phone's own Wi-Fi and mobile data. It is written in Rust.
 
-![NetFuse downloading over a phone and Wi-Fi](docs/dark.png)
+![DownDelta downloading over a phone and Wi-Fi](docs/dark.png)
 
 Each stream is one connection, and a faster one runs wider. They meet and fill the vessel as the file arrives, and the colours in it show how much came from each.
 
@@ -22,7 +22,7 @@ In a test with a 35 MB file, Wi-Fi alone averaged 25 Mbps, an iPhone alone 22 Mb
 
 ## Install
 
-**Windows:** download `netfuse.exe` from the [Releases page](https://github.com/Surajpatel28/netfuse/releases) and open it. There is no installer. The app isn't code-signed, so Windows may show a warning the first time.
+**Windows:** download `downdelta.exe` from the [Releases page](https://github.com/Surajpatel28/downdelta/releases) and open it. There is no installer. The app isn't code-signed, so Windows may show a warning the first time.
 
 **Android:** see [below](#android).
 
@@ -33,37 +33,38 @@ A PC can only join one Wi-Fi network at a time, so connect the phone by cable.
 1. Install Apple Devices or iTunes, which provides the iPhone driver. Android phones usually need nothing extra.
 2. Plug the phone in and turn on Personal Hotspot (iPhone) or USB tethering (Android).
 3. Join your home Wi-Fi on the PC.
-4. Open NetFuse, press **Paste** to add a copied link to a file, then **Download**.
+4. Open DownDelta, press **Paste** to add a copied link to a file, then **Download**.
 
 This uses your phone's mobile data.
 
 ## Android
 
-<img src="docs/android.png" width="260" alt="NetFuse on Android, downloading over mobile data and Wi-Fi">
+<img src="docs/android.png" width="260" alt="DownDelta on Android, downloading over mobile data and Wi-Fi">
 
 The Android app uses the phone's own Wi-Fi and mobile data together, with no cable. It needs Android 7 or newer.
 
-1. Install `netfuse.apk` from the [Releases page](https://github.com/Surajpatel28/netfuse/releases). Android asks you to allow installs from the app you opened it with.
+1. Install `downdelta.apk` from the [Releases page](https://github.com/Surajpatel28/downdelta/releases). Android asks you to allow installs from the app you opened it with.
 2. Turn on both Wi-Fi and mobile data.
-3. Open NetFuse and paste a direct link, or share a link to it from your browser.
+3. Open DownDelta and paste a direct link, or share a link to it from your browser.
 
 Files go to the Downloads folder. Downloads continue when you leave the app. Mobile data is only held while the app is open or downloading, and the switch turns it off at once. Browser sharing and choosing a folder are only in the Windows app.
 
 ## Good to know
 
-- The server has to support partial downloads. If it doesn't, NetFuse uses one connection.
+- DownDelta was called NetFuse until version 0.5.0. Your settings and download list come along by themselves.
+- The server has to support partial downloads. If it doesn't, DownDelta uses one connection.
 - Only direct `http` and `https` links work. Links that need a browser login will fail.
 - Browser sharing spreads separate requests across connections, so a single video or browser download won't get faster. It changes the Windows proxy setting while it is on and restores it afterwards. If the app is force-closed, open it again to repair the setting.
-- Links of unfinished downloads are stored unencrypted in `%LOCALAPPDATA%\NetFuse\state.json`. They are removed when the download finishes.
+- Links of unfinished downloads are stored unencrypted in `%LOCALAPPDATA%\DownDelta\state.json`. They are removed when the download finishes.
 - The Windows app uses IPv4 only.
 
 ## Command line
 
 ```
-netfuse-cli links
-netfuse-cli speed
-netfuse-cli get URL [FOLDER] [CONNECTIONS_PER_LINK] [ONLY_THIS_CONNECTION]
-netfuse-cli proxy [PORT]
+downdelta-cli links
+downdelta-cli speed
+downdelta-cli get URL [FOLDER] [CONNECTIONS_PER_LINK] [ONLY_THIS_CONNECTION]
+downdelta-cli proxy [PORT]
 ```
 
 ## Build

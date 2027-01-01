@@ -21,7 +21,7 @@ pub struct Link {
     /// Set while the link is missing or switched off. Downloads carry on
     /// without it and pick it up again when it returns.
     pub offline: AtomicBool,
-    /// Payload bytes NetFuse received through this link.
+    /// Payload bytes DownDelta received through this link.
     pub bytes: AtomicU64,
     /// The part of `bytes` written into downloaded files, for showing shares.
     pub kept: AtomicU64,

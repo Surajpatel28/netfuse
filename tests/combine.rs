@@ -1,9 +1,9 @@
 //! Simulates two internet connections on this computer. Loopback addresses
 //! 127.0.0.x act as links; the server limits the speed of each one separately.
-use netfuse::download::{download, Progress};
-use netfuse::links::Link;
-use netfuse::mobile::Manager;
-use netfuse::proxy::Proxy;
+use downdelta::download::{download, Progress};
+use downdelta::links::Link;
+use downdelta::mobile::Manager;
+use downdelta::proxy::Proxy;
 use std::collections::HashMap;
 use std::io::{Read, Write};
 use std::net::{IpAddr, Ipv4Addr, TcpListener, TcpStream};
@@ -99,7 +99,7 @@ const A: Ipv4Addr = Ipv4Addr::new(127, 0, 0, 2);
 const B: Ipv4Addr = Ipv4Addr::new(127, 0, 0, 3);
 
 fn run(name: &str, url: &str, body: &[u8], links: &[Arc<Link>]) -> f64 {
-    let dir: PathBuf = std::env::temp_dir().join(format!("netfuse-test-{}-{name}", std::process::id()));
+    let dir: PathBuf = std::env::temp_dir().join(format!("downdelta-test-{}-{name}", std::process::id()));
     let start = Instant::now();
     let path = download(url, &dir, links, 4, Arc::new(Progress::default()), None).unwrap();
     let secs = start.elapsed().as_secs_f64();
@@ -192,7 +192,7 @@ fn stop_and_resume(name: &str, from_crash: bool) {
     let body = data(48_000_000);
     let url = serve(body.clone(), Mode::Ranges, &[(A, 4.0), (B, 2.0)]);
     let links = [Link::new("A", "", A, 0), Link::new("B", "", B, 0)];
-    let dir = std::env::temp_dir().join(format!("netfuse-test-{}-{name}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("downdelta-test-{}-{name}", std::process::id()));
     let progress = Arc::new(Progress::default());
     let job = {
         let (url, dir, links, progress) = (url.clone(), dir.clone(), links.clone(), progress.clone());
@@ -242,7 +242,7 @@ fn resumes_after_crash() {
 fn refuses_to_resume_a_different_file() {
     let (one, two) = (data(8_000_000), data(9_000_000));
     let links = [Link::new("A", "", A, 0)];
-    let dir = std::env::temp_dir().join(format!("netfuse-test-{}-other", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("downdelta-test-{}-other", std::process::id()));
     let progress = Arc::new(Progress::default());
     let url = serve(one, Mode::Ranges, &[(A, 4.0)]);
     let job = {
@@ -268,7 +268,7 @@ struct Phone {
 
 impl Phone {
     fn new(name: &str) -> Self {
-        let dir = std::env::temp_dir().join(format!("netfuse-phone-{}-{name}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("downdelta-phone-{}-{name}", std::process::id()));
         let m = Manager::new(vec![Link::new("Wi-Fi", "", A, 0), Link::new("Mobile data", "", B, 0)], dir.join("state.json"), dir.clone());
         Self { m, dir }
     }

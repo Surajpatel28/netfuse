@@ -106,7 +106,7 @@ impl Conn {
         let query = url.query().map_or(String::new(), |q| format!("?{q}"));
         let range = range.map_or(String::new(), |(a, b)| format!("Range: bytes={a}-{b}\r\n"));
         let req = format!(
-            "GET {}{query} HTTP/1.1\r\nHost: {host}\r\nUser-Agent: NetFuse/0.1\r\nAccept: */*\r\nAccept-Encoding: identity\r\n{range}\r\n",
+            "GET {}{query} HTTP/1.1\r\nHost: {host}\r\nUser-Agent: DownDelta/0.1\r\nAccept: */*\r\nAccept-Encoding: identity\r\n{range}\r\n",
             url.path()
         );
         match &mut self.stream {

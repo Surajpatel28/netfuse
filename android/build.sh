@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Builds NetFuse for Android without Gradle. Works on Linux and in Git Bash.
+# Builds DownDelta for Android without Gradle. Works on Linux and in Git Bash.
 #   ANDROID_HOME  SDK with platforms/android-35, build-tools/35.0.1 and an NDK
 #   JAVA_HOME     JDK 17
 #   KEYSTORE, KEYSTORE_PASS   signing key; a throwaway debug key if unset
@@ -21,7 +21,7 @@ for t in ${TARGETS:-aarch64-linux-android armv7-linux-androideabi x86_64-linux-a
   # 16 KB pages are needed by newer phones; the remap keeps build paths out.
   export "CARGO_TARGET_${U}_RUSTFLAGS=-Clink-arg=-Wl,-z,max-page-size=16384 --remap-path-prefix=${CARGO_HOME:-$HOME/.cargo}=cargo --remap-path-prefix=$(cygpath -w "${CARGO_HOME:-$HOME/.cargo}" 2>/dev/null || echo /none)=cargo"
   cargo rustc --release --locked --lib --crate-type cdylib --target "$t"
-  mkdir -p "$OUT/apk/lib/$abi"; cp "target/$t/release/libnetfuse.so" "$OUT/apk/lib/$abi/"
+  mkdir -p "$OUT/apk/lib/$abi"; cp "target/$t/release/libdowndelta.so" "$OUT/apk/lib/$abi/"
 done
 
 cp assets/InstrumentSans-*.ttf assets/OFL.txt assets/liquid.frag assets/webgl-noise-LICENSE.txt "$OUT/assets/"
@@ -42,6 +42,6 @@ if [ -z "${KEYSTORE:-}" ]; then
   "$JAVA_HOME/bin/keytool$EXE" -genkeypair -keystore "$KEYSTORE" -storepass android -alias netfuse -keyalg RSA -keysize 2048 -validity 10000 -dname CN=Debug
 fi
 export KEYSTORE_PASS
-"$JAVA_HOME/bin/java$EXE" -jar "$BT/lib/apksigner.jar" sign --ks "$KEYSTORE" --ks-pass env:KEYSTORE_PASS --out "$OUT/netfuse.apk" "$OUT/aligned.apk"
-"$JAVA_HOME/bin/java$EXE" -jar "$BT/lib/apksigner.jar" verify --min-sdk-version 24 "$OUT/netfuse.apk"
-ls -l "$OUT/netfuse.apk"
+"$JAVA_HOME/bin/java$EXE" -jar "$BT/lib/apksigner.jar" sign --ks "$KEYSTORE" --ks-pass env:KEYSTORE_PASS --out "$OUT/downdelta.apk" "$OUT/aligned.apk"
+"$JAVA_HOME/bin/java$EXE" -jar "$BT/lib/apksigner.jar" verify --min-sdk-version 24 "$OUT/downdelta.apk"
+ls -l "$OUT/downdelta.apk"

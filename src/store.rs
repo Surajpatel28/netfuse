@@ -137,6 +137,22 @@ impl Store {
     }
 }
 
+/// Brings settings and downloads along from when the app was called NetFuse.
+/// The old file stays, and nothing newer is ever replaced.
+pub fn adopt(old: &Path, new: &Path) {
+    if new.exists() || !old.exists() {
+        return;
+    }
+    if let Some(dir) = new.parent() {
+        let _ = std::fs::create_dir_all(dir);
+    }
+    // Copied beside it first, so a crash can't leave half a file.
+    let part = new.with_extension("new");
+    if std::fs::copy(old, &part).is_ok() {
+        let _ = std::fs::rename(part, new);
+    }
+}
+
 /// Shown until the server gives the real name. Leaves out the private query.
 fn rough_name(url: &str) -> String {
     let path = url.split(['?', '#']).next().unwrap_or("");
@@ -216,8 +232,27 @@ mod tests {
     }
 
     #[test]
+    fn brings_old_settings_along_once() {
+        let dir = std::env::temp_dir().join(format!("downdelta-adopt-{}", std::process::id()));
+        let (old, new) = (dir.join("a").join("state.json"), dir.join("b").join("state.json"));
+        adopt(&old, &new);
+        assert!(!new.exists(), "nothing to bring");
+        let mut s = Store::load(old.clone());
+        s.dark = true;
+        s.save().unwrap();
+        adopt(&old, &new);
+        let mut s = Store::load(new.clone());
+        assert!(s.dark && old.exists());
+        s.dark = false;
+        s.save().unwrap();
+        adopt(&old, &new);
+        assert!(!Store::load(new).dark, "newer settings stay");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
     fn survives_restart_without_auto_starting() {
-        let dir = std::env::temp_dir().join(format!("netfuse-store-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("downdelta-store-{}", std::process::id()));
         let file = dir.join("state.json");
         let mut s = Store::load(file.clone());
         s.dark = true;

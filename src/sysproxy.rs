@@ -1,4 +1,4 @@
-//! Points Windows' per-user proxy setting at NetFuse, and puts it back.
+//! Points Windows' per-user proxy setting at DownDelta, and puts it back.
 //!
 //! The previous values are saved in the registry first, so they can still be
 //! restored on the next start if the app was killed.
@@ -7,7 +7,9 @@ use windows_sys::Win32::Networking::WinInet::InternetSetOptionW;
 use windows_sys::Win32::System::Registry::*;
 
 const SETTINGS: &str = r"Software\Microsoft\Windows\CurrentVersion\Internet Settings";
-const BACKUP: &str = r"Software\NetFuse";
+const BACKUP: &str = r"Software\DownDelta";
+/// From when the app was called NetFuse.
+const OLD_BACKUP: &str = r"Software\NetFuse";
 
 fn w(s: &str) -> Vec<u16> {
     s.encode_utf16().chain([0]).collect()
@@ -89,12 +91,18 @@ pub fn enable(port: u16) -> io::Result<()> {
     r
 }
 
-/// Undoes a setting left by a killed run, unless another NetFuse is using it.
+/// Undoes a setting left by a killed run, unless another copy is using it.
 pub fn repair() -> io::Result<()> {
-    let ours = get_text(BACKUP, "Ours").and_then(|a| a.parse().ok());
-    let in_use = get_num(BACKUP, "Active") == Some(1)
-        && ours.is_some_and(|a| std::net::TcpStream::connect_timeout(&a, std::time::Duration::from_millis(300)).is_ok());
-    if in_use { Ok(()) } else { restore() }
+    for backup in [OLD_BACKUP, BACKUP] {
+        let ours = get_text(backup, "Ours").and_then(|a| a.parse().ok());
+        let in_use = get_num(backup, "Active") == Some(1)
+            && ours.is_some_and(|a| std::net::TcpStream::connect_timeout(&a, std::time::Duration::from_millis(300)).is_ok());
+        if !in_use {
+            restore_at(SETTINGS, backup)?;
+        }
+    }
+    notify();
+    Ok(())
 }
 
 pub fn restore() -> io::Result<()> {
@@ -110,7 +118,7 @@ mod tests {
     /// Uses scratch keys, never the real proxy setting.
     #[test]
     fn saves_and_restores() {
-        let root = format!(r"Software\NetFuseTest{}", std::process::id());
+        let root = format!(r"Software\DownDeltaTest{}", std::process::id());
         let (s, b) = (format!(r"{root}\s"), format!(r"{root}\b"));
         set_num(&s, "ProxyEnable", 1).unwrap();
         set_text(&s, "ProxyServer", Some("corp:3128")).unwrap();

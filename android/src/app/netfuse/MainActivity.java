@@ -470,7 +470,7 @@ public final class MainActivity extends Activity {
     @Override public void onRequestPermissionsResult(int code, String[] what, int[] granted) {
         if (code != 1 || waitingUrl == null) return;
         if (granted.length > 0 && granted[0] == PackageManager.PERMISSION_GRANTED) add(waitingUrl);
-        else tell("NetFuse needs storage access to save files on this version of Android.");
+        else tell("DownDelta needs storage access to save files on this version of Android.");
         waitingUrl = null;
     }
 
