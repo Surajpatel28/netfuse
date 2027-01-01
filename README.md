@@ -6,6 +6,8 @@ Download one file over two internet connections at once. On Windows, NetFuse add
 
 ![NetFuse downloading over a phone and Wi-Fi](docs/dark.png)
 
+Each stream is one connection, and a faster one runs wider. They meet and fill the vessel as the file arrives, and the colours in it show how much came from each.
+
 In a test with a 35 MB file, Wi-Fi alone averaged 25 Mbps, an iPhone alone 22 Mbps, and both together 43.5 Mbps. Your result depends on your connections and on the server.
 
 ## Features
@@ -14,7 +16,7 @@ In a test with a 35 MB file, Wi-Fi alone averaged 25 Mbps, an iPhone alone 22 Mb
 - Pause and resume, even after closing the app.
 - Continue with a fresh link when an old one expires.
 - See how much of each file came from the phone and from Wi-Fi.
-- Download list, speed test, folder choice, and light and dark themes.
+- Download list, speed test, folder choice, and [light](docs/light.png) and dark themes.
 - Speeds in MB/s or Mbps, whichever you prefer.
 - Optional sharing of browser traffic across connections.
 
@@ -31,7 +33,7 @@ A PC can only join one Wi-Fi network at a time, so connect the phone by cable.
 1. Install Apple Devices or iTunes, which provides the iPhone driver. Android phones usually need nothing extra.
 2. Plug the phone in and turn on Personal Hotspot (iPhone) or USB tethering (Android).
 3. Join your home Wi-Fi on the PC.
-4. Open NetFuse, paste a direct link to a file and press **Download**.
+4. Open NetFuse, press **Paste** to add a copied link to a file, then **Download**.
 
 This uses your phone's mobile data.
 
@@ -85,6 +87,8 @@ The tests simulate two connections on your own PC and don't need the internet.
 ## Credits
 
 The typeface is [Instrument Sans](https://fonts.google.com/specimen/Instrument+Sans), under the [SIL Open Font License](assets/OFL.txt). The interface uses [egui](https://github.com/emilk/egui).
+
+The liquid is one shader, [liquid.frag](assets/liquid.frag), shared by both apps. Its simplex noise comes from [webgl-noise](https://github.com/ashima/webgl-noise) by Ashima Arts and Stefan Gustavson, under the [MIT licence](assets/webgl-noise-LICENSE.txt). If Windows or Android animations are turned off, the liquid stays still.
 
 ## Licence
 

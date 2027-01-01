@@ -1,6 +1,7 @@
-//! "Quiet utility": every colour, size and font of the Windows app, and the few
-//! controls made from them. Android's match is Look.java.
-//! Amber is always the phone and blue is always Wi-Fi; nothing else uses them.
+//! Every colour, size and font of the Windows app, and the few controls made
+//! from them. Android's match is Look.java. The liquid itself is in flow.rs.
+//! Coral to magenta is always the phone, turquoise to cobalt is always Wi-Fi,
+//! and violet, where they meet, is both together.
 use eframe::egui::*;
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::sync::Arc;
@@ -20,34 +21,46 @@ macro_rules! colors {
 
 colors! {
     // name    light     dark
-    ground     0xFFFFFF  0x1D1E20;
-    surface    0xF1F2F3  0x292B2E;
-    /// Secondary buttons and the empty speed bar.
-    control    0xE3E5E7  0x3A3D41;
+    ground     0xE9EDFB  0x0C1233;
+    /// The side pane, the link box and menus.
+    surface    0xFAFBFF  0x151D49;
+    /// Secondary buttons.
+    control    0xD9DFF6  0x29336B;
     /// The chosen segment and the empty progress track.
-    track      0xD3D6D9  0x4A4D52;
-    divider    0xDADDE0  0x3A3D41;
-    border     0x7C8086  0x7C8086;
-    ink        0x1D1E20  0xF1F1EF;
-    soft       0x5A5E63  0xB9BBBE;
-    phone      0xC46A00  0xFFB65E;
-    wifi       0x1F63D6  0x78AEFF;
-    switch_off 0x7C8086  0x6A6D72;
+    track      0xC8D0EE  0x38437F;
+    border     0x6C76A6  0x7C87BE;
+    ink        0x141A42  0xF1F3FF;
+    soft       0x4B5484  0xB0B9E2;
+    /// Where the two streams meet: the main button, and what is selected.
+    both       0x5B35E0  0xA48DFF;
+    on_both    0xFFFFFF  0x0C1233;
+    // Each connection: its flat colour, then its liquid from top to bottom.
+    phone      0xE62E68  0xFF6480;
+    phone_top  0xFF7347  0xFF8F5E;
+    phone_low  0xDB1478  0xFF2F8E;
+    wifi       0x1580D2  0x38B6F2;
+    wifi_top   0x10BDB6  0x2FE6CD;
+    wifi_low   0x2250E4  0x3670FF;
+    /// Any other connection, such as a network cable.
+    other      0xC47A00  0xFFBE45;
+    other_top  0xF5AE1C  0xFFD65C;
+    other_low  0xD96A0A  0xFF9326;
+    switch_off 0x7F88B0  0x59649C;
 }
 
 pub const BODY: f32 = 15.0;
 pub const NOTE: f32 = 14.0;
-pub const HEADING: f32 = 20.0;
-pub const SPEED: f32 = 52.0;
+pub const HEADING: f32 = 18.0;
+pub const SPEED: f32 = 68.0;
 
-pub const PANEL_RADIUS: f32 = 12.0;
-pub const CONTROL_RADIUS: f32 = 8.0;
-pub const SPEED_BAR: (f32, f32) = (14.0, 4.0); // height, radius
-pub const FILE_BAR: (f32, f32) = (6.0, 3.0);
-/// Height of buttons and inputs, and the least size of anything clickable.
+pub const CONTROL_RADIUS: f32 = 22.0;
+pub const FILE_BAR: (f32, f32) = (4.0, 2.0); // height, radius
+/// Height of buttons, and the least size of anything clickable.
 pub const TOUCH: f32 = 44.0;
+/// Height of the link box.
+pub const BOX: f32 = 56.0;
 pub const SWITCH: Vec2 = vec2(56.0, 30.0);
-pub const ROW: f32 = 60.0;
+pub const ROW: f32 = 56.0;
 const EASE: f32 = 0.2; // seconds
 
 pub fn regular(size: f32) -> FontId {
@@ -105,10 +118,10 @@ pub fn set_dark(ctx: &Context, dark: bool) {
         v.override_text_color = Some(ink());
         v.panel_fill = ground();
         v.window_fill = surface();
-        v.window_stroke = Stroke::new(1.0, border());
+        v.window_stroke = Stroke::new(1.0, track());
         v.window_shadow = Shadow::NONE;
         v.popup_shadow = Shadow::NONE;
-        v.menu_corner_radius = CornerRadius::same(CONTROL_RADIUS as u8);
+        v.menu_corner_radius = CornerRadius::same(14);
         v.selection.bg_fill = track();
         v.selection.stroke = Stroke::new(1.0, ink());
         for w in [&mut v.widgets.inactive, &mut v.widgets.hovered, &mut v.widgets.active, &mut v.widgets.open] {
@@ -116,11 +129,20 @@ pub fn set_dark(ctx: &Context, dark: bool) {
             w.weak_bg_fill = control();
             w.bg_stroke = Stroke::NONE;
             w.fg_stroke = Stroke::new(1.0, ink());
-            w.corner_radius = CornerRadius::same(6);
+            w.corner_radius = CornerRadius::same(10);
             w.expansion = 0.0;
         }
         v.widgets.active.bg_stroke = Stroke::new(2.0, ink()); // also the focused menu item
     });
+}
+
+pub fn is_dark() -> bool {
+    DARK.load(Relaxed)
+}
+
+/// True when the user wants no animations.
+pub fn still() -> bool {
+    STILL.load(Relaxed)
 }
 
 /// False when the user has turned animations off in Windows.
@@ -192,7 +214,7 @@ pub fn switch(ui: &mut Ui, on: &mut bool, color: Color32, name: &str) -> Respons
 /// A button as wide as its text. `primary` is for the one main action.
 pub fn button(ui: &mut Ui, name: &str, primary: bool) -> Response {
     let enabled = ui.is_enabled();
-    let (fill, color) = if primary { (ink(), ground()) } else { (control(), ink()) };
+    let (fill, color) = if primary { (both(), on_both()) } else { (control(), ink()) };
     let galley = ui.painter().layout_no_wrap(name.into(), semibold(BODY), color);
     let size = vec2(galley.size().x + 32.0, TOUCH);
     let (rect, r) = ui.allocate_exact_size(size, if enabled { Sense::click() } else { Sense::hover() });
@@ -241,7 +263,7 @@ pub fn choice(ui: &mut Ui, options: [&str; 2], second: &mut bool) -> bool {
         let on = *second == this;
         r.widget_info(|| WidgetInfo::selected(Role::RadioButton, true, on, name));
         if on {
-            ui.painter().rect_filled(half.shrink(4.0), CONTROL_RADIUS - 3.0, track());
+            ui.painter().rect_filled(half.shrink(4.0), CONTROL_RADIUS - 4.0, track());
         }
         let (font, color) = if on { (semibold(BODY), ink()) } else { (regular(BODY), if r.hovered() { ink() } else { soft() }) };
         ui.painter().text(half.center(), Align2::CENTER_CENTER, name, font, color);
@@ -252,18 +274,39 @@ pub fn choice(ui: &mut Ui, options: [&str; 2], second: &mut bool) -> bool {
     changed
 }
 
-pub fn input(ui: &mut Ui, value: &mut String, hint: &str, width: f32) -> Response {
-    let (rect, _) = ui.allocate_exact_size(vec2(width, TOUCH), Sense::hover());
+/// A heading that switches what is below it.
+pub fn tab(ui: &mut Ui, name: &str, on: bool) -> Response {
+    let galley = ui.painter().layout_no_wrap(name.into(), semibold(HEADING), ink());
+    let (rect, r) = ui.allocate_exact_size(vec2(galley.size().x, TOUCH), Sense::click());
+    mark(ui, name, rect);
+    r.widget_info(|| WidgetInfo::selected(Role::RadioButton, true, on, name));
+    let t = ease(ui.ctx(), r.id, if on { 1.0 } else if r.hovered() { 0.5 } else { 0.0 });
+    ui.painter().galley_with_override_text_color(rect.center() - galley.size() / 2.0, galley, soft().lerp_to_gamma(ink(), t));
+    let line = Rect::from_center_size(pos2(rect.center().x, rect.bottom() - 5.0), vec2(rect.width() * if on { t } else { 0.0 }, 3.0));
+    ui.painter().rect_filled(line, 1.5, both());
+    focus(ui, rect.expand2(vec2(4.0, -4.0)), 8.0, &r);
+    r.on_hover_cursor(CursorIcon::PointingHand)
+}
+
+/// The link box, as wide as it can be, with its one button inside. Returns the
+/// text field and whether the button was pressed.
+pub fn link_box(ui: &mut Ui, value: &mut String, hint: &str, action: &str) -> (Response, bool) {
+    let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), BOX), Sense::hover());
+    let back = ui.painter().add(Shape::Noop);
+    let width = ui.painter().layout_no_wrap(action.into(), semibold(BODY), ink()).size().x + 32.0;
+    let (field, rest) = rect.split_left_right_at_x(rect.right() - width - 6.0);
     let edit = TextEdit::singleline(value)
         .hint_text(text(hint).color(soft()))
         .font(regular(BODY))
-        .frame(Frame::NONE.inner_margin(Margin::symmetric(14, 12)))
+        .frame(Frame::NONE.inner_margin(Margin { left: 24, right: 12, top: 18, bottom: 18 }))
         .align(Align2::LEFT_CENTER)
-        .desired_width(width);
-    let r = ui.put(rect, edit);
-    let (line, color) = if r.has_focus() { (2.0, ink()) } else { (1.0, border()) };
-    ui.painter().rect_stroke(rect, CONTROL_RADIUS, Stroke::new(line, color), StrokeKind::Inside);
-    r
+        .desired_width(field.width());
+    let r = ui.put(field, edit);
+    let (line, color) = if r.has_focus() { (2.0, both()) } else { (1.0, border()) };
+    ui.painter().set(back, epaint::RectShape::new(rect, BOX / 2.0, surface(), Stroke::new(line, color), StrokeKind::Inside));
+    let place = Rect::from_center_size(pos2(rest.left() + width / 2.0, rect.center().y), vec2(width, TOUCH));
+    let pressed = button(&mut ui.new_child(UiBuilder::new().max_rect(place)), action, true).clicked();
+    (r, pressed)
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -272,6 +315,7 @@ pub enum Glyph {
     Play,
     Folder,
     Dots,
+    Close,
 }
 
 /// A bare symbol. `name` is what screen readers say, and the tooltip.
@@ -298,6 +342,11 @@ pub fn icon(ui: &mut Ui, glyph: Glyph, name: &str) -> Response {
             let line = Stroke::new(1.6, color);
             let at = |x: f32, y: f32| c + vec2(x, y);
             p.add(Shape::closed_line(vec![at(-8.5, -6.5), at(-2.5, -6.5), at(-0.5, -4.0), at(8.5, -4.0), at(8.5, 7.0), at(-8.5, 7.0)], line));
+        }
+        Glyph::Close => {
+            for y in [-5.5, 5.5] {
+                p.line_segment([c + vec2(-5.5, y), c + vec2(5.5, -y)], Stroke::new(2.0, color));
+            }
         }
         Glyph::Dots => {
             for x in [-6.0, 0.0, 6.0] {

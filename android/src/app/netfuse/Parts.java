@@ -14,7 +14,7 @@ import android.widget.CompoundButton;
 import org.json.JSONArray;
 import org.json.JSONObject;
 
-/** The hand-drawn pieces: split bar, switch and small icons. */
+/** The hand-drawn pieces: progress bar, switch and small icons. */
 final class Parts {
     private Parts() {}
 
@@ -192,7 +192,7 @@ final class Parts {
         }
     }
 
-    enum Glyph {PAUSE, PLAY, OPEN, DOTS}
+    enum Glyph {PAUSE, PLAY, OPEN, CLOSE, DOTS}
 
     static final class Icon extends View {
         private final Look look;
@@ -233,6 +233,12 @@ final class Parts {
                     t.lineTo(-5 * d, 7.5f * d);
                     t.close();
                     c.drawPath(t, p);
+                    break;
+                case CLOSE:
+                    p.setStrokeWidth(2 * d);
+                    p.setStrokeCap(Paint.Cap.ROUND);
+                    c.drawLine(-5.5f * d, -5.5f * d, 5.5f * d, 5.5f * d, p);
+                    c.drawLine(-5.5f * d, 5.5f * d, 5.5f * d, -5.5f * d, p);
                     break;
                 case OPEN:
                     p.setStyle(Paint.Style.STROKE);

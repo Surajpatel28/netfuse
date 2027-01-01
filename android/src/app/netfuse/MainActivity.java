@@ -57,12 +57,17 @@ public final class MainActivity extends Activity {
     private final Runnable tick = this::tick;
     private final Runnable recolour = this::recolour;
     private Look look;
-    private Parts.Bar speeds, progress;
+    private Flow flow;
     private final TextView[] status = new TextView[2];
-    private TextView total, unit, file, line, news, empty;
-    private View now;
-    private Button test, download, pause, cancel;
-    private LinearLayout list;
+    private TextView total, unit, file, line, news, empty, result;
+    private Parts.Icon pause, cancel;
+    private Button test, go, clear;
+    private LinearLayout downloads, list, settings;
+    private ScrollView scroll;
+    private final TextView[] tabs = new TextView[2];
+    /** Settings are showing instead of the downloads. */
+    private boolean inSettings;
+    private boolean finished; // some download can be cleared
     private EditText box;
     private final List<Row> rows = new ArrayList<>();
     private final long[] last = {-1, -1};
@@ -72,6 +77,10 @@ public final class MainActivity extends Activity {
 
     @Override protected void onCreate(Bundle saved) {
         super.onCreate(saved);
+        if (Build.VERSION.SDK_INT >= 31) {
+            // Android's own way out of the opening icon wipes across black.
+            getSplashScreen().setOnExitAnimationListener(v -> v.animate().alpha(0).setDuration(Look.EASE).withEndAction(v::remove));
+        }
         Core.init(this);
         build(saved == null ? "" : saved.getString("url", ""));
         if (saved == null) receive(getIntent());
@@ -121,30 +130,40 @@ public final class MainActivity extends Activity {
         getWindow().setBackgroundDrawable(new ColorDrawable(look.ground));
         getWindow().setStatusBarColor(look.ground);
         // Android 7 can't draw dark buttons on a light bar.
-        getWindow().setNavigationBarColor(Build.VERSION.SDK_INT < 26 ? 0xFF1D1E20 : look.ground);
+        getWindow().setNavigationBarColor(Build.VERSION.SDK_INT < 26 ? 0xFF0C1233 : look.ground);
         getWindow().getDecorView().setSystemUiVisibility(dark ? 0 : View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR | (Build.VERSION.SDK_INT >= 26 ? View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR : 0));
 
+        if (Build.VERSION.SDK_INT >= 30) {
+            int light = android.view.WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS | android.view.WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS;
+            getWindow().getDecorView().getWindowInsetsController().setSystemBarsAppearance(dark ? 0 : light, light);
+        }
+
         LinearLayout page = column();
-        page.setPadding(look.px(Look.SIDE), look.px(8), look.px(Look.SIDE), look.px(24));
-        page.addView(connections());
-        page.addView(now = download(), margins(FILL, WRAP, 0, Look.GAP));
-        page.addView(adding(url), margins(FILL, WRAP, 0, Look.GAP));
-        page.addView(units(), margins(FILL, WRAP, 0, Look.GAP));
-        page.addView(theme(dark), margins(FILL, WRAP, 0, 8));
-        page.addView(header(), margins(FILL, WRAP, 0, Look.GAP));
-        list = column();
-        page.addView(list);
+        page.setPadding(0, 0, 0, look.px(24));
+        page.addView(stage());
+        LinearLayout rest = column();
+        rest.setPadding(look.px(Look.SIDE), 0, look.px(Look.SIDE), 0);
+        rest.addView(now());
+        rest.addView(adding(url), margins(FILL, WRAP, 0, 12));
+        rest.addView(tabs(), margins(FILL, WRAP, 0, Look.GAP));
+        rest.addView(downloads = downloads());
+        rest.addView(settings = settings(dark));
+        page.addView(rest);
         rows.clear();
+        show(inSettings);
 
         // On tablets and in landscape the page stays a comfortable width.
         FrameLayout frame = new FrameLayout(this);
         int width = Math.min(getResources().getDisplayMetrics().widthPixels, look.px(560));
         frame.addView(page, new FrameLayout.LayoutParams(width, WRAP, Gravity.CENTER_HORIZONTAL));
-        ScrollView scroll = new ScrollView(this);
+        int from = scroll == null ? 0 : scroll.getScrollY();
+        scroll = new ScrollView(this);
         scroll.setFillViewport(true);
         scroll.addView(frame);
         setContentView(scroll);
         box.clearFocus();
+        ScrollView same = scroll;
+        scroll.post(() -> same.scrollTo(0, from)); // changing the colours must not move the page
     }
 
     private void recolour() {
@@ -176,115 +195,189 @@ public final class MainActivity extends Activity {
         return l;
     }
 
-    private LinearLayout panel() {
-        LinearLayout l = column();
-        l.setBackground(look.box(look.surface, Look.PANEL_RADIUS));
-        l.setPadding(look.px(16), look.px(16), look.px(16), look.px(16));
-        return l;
-    }
-
     private static LinearLayout.LayoutParams rest() {
         return new LinearLayout.LayoutParams(0, WRAP, 1);
     }
 
-    private View connections() {
-        LinearLayout p = panel(), top = line();
+    /** The switches, the speed, and the liquid behind them. */
+    private View stage() {
+        // Shorter in landscape, so the link box stays on screen.
+        boolean low = getResources().getConfiguration().screenHeightDp < 480;
+        int head = 112, vesselTop = low ? 150 : 262, vesselBottom = low ? 200 : 362, whole = vesselBottom + (low ? 14 : 26);
+        FrameLayout f = new FrameLayout(this);
+        flow = new Flow(this, look, 85, vesselTop, vesselBottom);
+        f.addView(flow, new FrameLayout.LayoutParams(FILL, look.px(whole)));
+        LinearLayout l = new LinearLayout(this);
+        l.setPadding(look.px(Look.SIDE), 0, look.px(Look.SIDE), 0);
+        l.addView(source(Core.MOBILE), new LinearLayout.LayoutParams(0, FILL, 1));
+        LinearLayout middle = column();
+        middle.setGravity(Gravity.CENTER_HORIZONTAL);
         total = look.number("0.0");
         total.setSingleLine(true);
-        top.addView(total, rest());
-        test = look.button("Test speed", false, v -> {
-            Core.send("test", 0, "");
+        total.setGravity(Gravity.CENTER);
+        middle.addView(total, margins(FILL, look.px(70), 0, 16));
+        unit = look.text("", look.soft);
+        unit.setGravity(Gravity.CENTER);
+        middle.addView(unit, margins(FILL, WRAP, 0, 0));
+        l.addView(middle, new LinearLayout.LayoutParams(0, FILL, 1));
+        l.addView(source(Core.WIFI), new LinearLayout.LayoutParams(0, FILL, 1));
+        f.addView(l, new FrameLayout.LayoutParams(FILL, look.px(head)));
+        return f;
+    }
+
+    /** One connection above its stream. Sized in dp, or the stream would miss the switch. */
+    private View source(int link) {
+        LinearLayout l = column();
+        l.setGravity(Gravity.CENTER_HORIZONTAL);
+        TextView name = look.label(NAMES[link]);
+        status[link] = look.text("", look.soft);
+        for (TextView v : new TextView[] {name, status[link]}) {
+            v.setTextSize(TypedValue.COMPLEX_UNIT_DIP, v == name ? Look.BODY : Look.NOTE);
+            v.setGravity(Gravity.CENTER);
+            v.setSingleLine(true);
+        }
+        l.addView(name, margins(FILL, look.px(22), 0, 16));
+        status[link].setOnClickListener(v -> openNetworkSettings(link));
+        l.addView(status[link], margins(FILL, look.px(25), 0, 0));
+        Parts.Valve v = new Parts.Valve(this, look, look.link[link], "Use " + NAMES[link], Net.isOn(link));
+        v.setOnCheckedChangeListener((b, on) -> {
+            Net.setOn(link, on);
             refresh();
         });
-        top.addView(test, margins(WRAP, WRAP, 8, 0));
-        p.addView(top);
-        unit = look.text("", look.soft);
-        p.addView(unit, margins(WRAP, WRAP, 0, 2));
-        speeds = new Parts.Bar(this, look, Look.SPEED_BAR_RADIUS, look.control);
-        p.addView(speeds, margins(FILL, look.px(Look.SPEED_BAR), 0, 16));
-        for (int link : new int[] {Core.MOBILE, Core.WIFI}) {
-            LinearLayout l = line();
-            View square = new View(this);
-            square.setBackground(look.box(look.link[link], 2));
-            l.addView(square, new LinearLayout.LayoutParams(look.px(12), look.px(12)));
-            l.addView(look.label(NAMES[link]), margins(WRAP, WRAP, 10, 0));
-            status[link] = look.text("", look.ink);
-            status[link].setGravity(Gravity.CENTER_VERTICAL | Gravity.END);
-            status[link].setMinHeight(look.px(Look.TOUCH));
-            status[link].setOnClickListener(v -> openNetworkSettings(link));
-            LinearLayout.LayoutParams wide = rest();
-            wide.setMargins(look.px(8), 0, look.px(12), 0);
-            l.addView(status[link], wide);
-            Parts.Valve v = new Parts.Valve(this, look, look.link[link], "Use " + NAMES[link], Net.isOn(link));
-            v.setOnCheckedChangeListener((b, on) -> {
-                Net.setOn(link, on);
-                refresh();
-            });
-            l.addView(v);
-            p.addView(l, margins(FILL, WRAP, 0, link == Core.MOBILE ? 10 : 4));
-        }
-        return p;
+        l.addView(v);
+        return l;
     }
 
-    /** The running or paused download. */
-    private View download() {
-        LinearLayout p = panel();
+    /** Under the vessel: what it is filling with. */
+    private View now() {
+        LinearLayout l = line(), words = column();
         file = look.label("");
         oneLine(file);
-        p.addView(file);
+        words.addView(file);
         line = look.text("", look.soft);
-        p.addView(line, margins(FILL, WRAP, 0, 6));
-        progress = new Parts.Bar(this, look, Look.FILE_BAR_RADIUS, look.track);
-        p.addView(progress, margins(FILL, look.px(Look.FILE_BAR), 0, 12));
-        LinearLayout buttons = line();
-        pause = look.button("Pause", true, v -> act(job == current ? "pause" : "resume", current));
-        cancel = look.button("Cancel", false, v -> act("cancel", current));
-        buttons.addView(pause, rest());
-        LinearLayout.LayoutParams right = rest();
-        right.leftMargin = look.px(12);
-        buttons.addView(cancel, right);
-        p.addView(buttons, margins(FILL, WRAP, 0, 16));
-        return p;
+        words.addView(line, margins(FILL, WRAP, 0, 5));
+        l.addView(words, rest());
+        pause = new Parts.Icon(this, look);
+        pause.setOnClickListener(v -> act(job == current ? "pause" : "resume", current));
+        l.addView(pause, new LinearLayout.LayoutParams(look.px(Look.TOUCH), look.px(Look.TOUCH)));
+        cancel = new Parts.Icon(this, look);
+        cancel.set(Parts.Glyph.CLOSE, "Cancel download");
+        cancel.setOnClickListener(v -> act("cancel", current));
+        l.addView(cancel, new LinearLayout.LayoutParams(look.px(Look.TOUCH), look.px(Look.TOUCH)));
+        l.setMinimumHeight(look.px(48));
+        return l;
     }
 
+    /** One box and one button: it pastes while the box is empty, then downloads. */
     private View adding(String url) {
         LinearLayout l = column(), top = line();
+        top.setBackground(look.outlined(look.surface, Look.BOX / 2f));
+        top.setPadding(0, 0, look.px(6), 0);
         box = new EditText(this);
-        box.setHint("Paste a direct link to a file");
+        box.setHint("Paste a direct link");
         box.setHintTextColor(look.soft);
         box.setSingleLine(true);
         box.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_URI);
         look.style(box, url, look.regular, Look.BODY, look.ink); // the input type resets the typeface
         box.setImeOptions(EditorInfo.IME_ACTION_GO);
-        box.setBackground(look.outlined());
-        box.setPadding(look.px(14), 0, look.px(14), 0);
-        box.setMinHeight(look.px(Look.TOUCH));
+        box.setBackground(null);
+        box.setPadding(look.px(22), 0, look.px(10), 0);
+        box.setMinHeight(look.px(Look.BOX));
         box.setOnEditorActionListener((v, action, e) -> {
             submit();
             return true;
         });
+        box.setOnFocusChangeListener((v, on) -> {
+            android.graphics.drawable.GradientDrawable d = look.outlined(look.surface, Look.BOX / 2f);
+            if (on) d.setStroke(look.px(2), look.both);
+            top.setBackground(d);
+            top.setPadding(0, 0, look.px(6), 0);
+        });
         top.addView(box, rest());
-        top.addView(look.button("Paste", false, v -> box.setText(findLink(clipboard()))), margins(WRAP, WRAP, 12, 0));
+        go = look.button(url.trim().isEmpty() ? "Paste" : "Download", true, v -> {
+            if (box.getText().toString().trim().isEmpty()) box.setText(findLink(clipboard()));
+            else submit();
+        });
+        top.addView(go);
         l.addView(top);
-        download = look.button("Download", true, v -> submit());
-        l.addView(download, margins(FILL, WRAP, 0, 12));
         box.addTextChangedListener(new TextWatcher() {
             @Override public void beforeTextChanged(CharSequence s, int a, int b, int c) {}
             @Override public void onTextChanged(CharSequence s, int a, int b, int c) {}
             @Override public void afterTextChanged(Editable s) {
-                Look.enable(download, s.toString().trim().length() > 0);
+                set(go, s.toString().trim().isEmpty() ? "Paste" : "Download");
             }
         });
-        Look.enable(download, !url.trim().isEmpty());
         news = look.note("");
         l.addView(news, margins(FILL, WRAP, 0, 10));
+        return l;
+    }
+
+    private View tabs() {
+        LinearLayout l = line();
+        String[] names = {"Downloads", "Settings"};
+        for (int i = 0; i < 2; i++) {
+            boolean second = i == 1;
+            TextView t = tabs[i] = new TextView(this);
+            look.style(t, names[i], look.semibold, Look.HEADING, look.ink);
+            t.setGravity(Gravity.CENTER);
+            t.setMinHeight(look.px(Look.TOUCH));
+            t.setFocusable(true);
+            t.setOnClickListener(v -> show(second));
+            l.addView(t, margins(WRAP, WRAP, second ? 24 : 0, 0));
+        }
+        l.addView(new View(this), new LinearLayout.LayoutParams(0, 1, 1));
+        clear = look.button("Clear", false, v -> act("clear", 0));
+        clear.setContentDescription("Clear finished downloads");
+        l.addView(clear);
+        return l;
+    }
+
+    private void show(boolean second) {
+        inSettings = second;
+        for (int i = 0; i < 2; i++) {
+            boolean on = second == (i == 1);
+            tabs[i].setSelected(on);
+            tabs[i].setTextColor(on ? look.ink : look.soft);
+            android.graphics.drawable.LayerDrawable d = new android.graphics.drawable.LayerDrawable(new android.graphics.drawable.Drawable[] {look.box(on ? look.both : 0, 1.5f)});
+            d.setLayerGravity(0, Gravity.BOTTOM | Gravity.FILL_HORIZONTAL);
+            d.setLayerHeight(0, look.px(3));
+            d.setLayerInsetBottom(0, look.px(4));
+            tabs[i].setBackground(d);
+        }
+        downloads.setVisibility(second ? View.GONE : View.VISIBLE);
+        clear.setVisibility(second || !finished ? View.GONE : View.VISIBLE);
+        settings.setVisibility(second ? View.VISIBLE : View.GONE);
+    }
+
+    private LinearLayout downloads() {
+        LinearLayout l = column();
+        empty = look.text("Nothing here yet", look.soft);
+        l.addView(empty, margins(WRAP, WRAP, 0, 14));
+        list = column();
+        l.addView(list);
+        return l;
+    }
+
+    private LinearLayout settings(boolean dark) {
+        LinearLayout l = column(), speed = line();
+        l.addView(theme(dark), margins(FILL, WRAP, 0, 8));
+        l.addView(units(), margins(FILL, WRAP, 0, 12));
+        speed.addView(look.label("Speed test"), rest());
+        test = look.button("Test speed", false, v -> {
+            Core.send("test", 0, "");
+            refresh();
+        });
+        speed.addView(test);
+        l.addView(speed, margins(FILL, WRAP, 0, 12));
+        result = look.note("");
+        l.addView(result, margins(FILL, WRAP, 0, 6));
         return l;
     }
 
     private View theme(boolean dark) {
         LinearLayout l = line();
         l.addView(look.label("Dark"), rest());
-        Parts.Valve v = new Parts.Valve(this, look, look.ink, "Dark", dark);
+        Parts.Valve v = new Parts.Valve(this, look, look.both, "Dark", dark);
         v.setOnCheckedChangeListener((b, on) -> {
             Core.setDark(on);
             // Let the switch finish sliding before the colours change.
@@ -321,7 +414,7 @@ public final class MainActivity extends Activity {
             }
         };
         g.setOrientation(LinearLayout.HORIZONTAL);
-        g.setBackground(look.outlined());
+        g.setBackground(look.outlined(0, Look.CONTROL_RADIUS));
         g.setPadding(look.px(4), 0, look.px(4), 0);
         boolean now = Core.see().optBoolean("mbps");
         for (int i = 0; i < 2; i++) {
@@ -332,7 +425,7 @@ public final class MainActivity extends Activity {
             b.setGravity(Gravity.CENTER);
             int[] chosen = {android.R.attr.state_checked};
             StateListDrawable back = new StateListDrawable();
-            back.addState(chosen, new InsetDrawable(look.box(look.track, Look.CONTROL_RADIUS - 3), 0, look.px(4), 0, look.px(4)));
+            back.addState(chosen, new InsetDrawable(look.box(look.track, Look.CONTROL_RADIUS - 4), 0, look.px(4), 0, look.px(4)));
             back.addState(new int[0], new ColorDrawable(0));
             b.setBackground(back);
             b.setPadding(look.px(14), 0, look.px(14), 0); // a new background resets it
@@ -346,24 +439,6 @@ public final class MainActivity extends Activity {
             refresh();
         });
         l.addView(g);
-        return l;
-    }
-
-    private View header() {
-        LinearLayout l = line();
-        LinearLayout words = column();
-        words.addView(look.heading("Downloads"));
-        empty = look.text("Paste a link above to start your first download", look.soft);
-        words.addView(empty, margins(WRAP, WRAP, 0, 8));
-        l.addView(words, rest());
-        Parts.Icon more = new Parts.Icon(this, look);
-        more.set(Parts.Glyph.DOTS, "List options");
-        more.setOnClickListener(v -> {
-            PopupMenu m = new PopupMenu(this, v);
-            m.getMenu().add("Clear finished").setOnMenuItemClickListener(i -> act("clear", 0));
-            m.show();
-        });
-        l.addView(more, new LinearLayout.LayoutParams(look.px(Look.TOUCH), look.px(Look.TOUCH)));
         return l;
     }
 
@@ -492,32 +567,26 @@ public final class MainActivity extends Activity {
         boolean anyOnline = false, mbps = s.optBoolean("mbps"), allOff = !Net.isOn(0) && !Net.isOn(1);
         String name = Words.unit(mbps);
         int online = 0;
+        boolean[] on = {Net.isOn(0), Net.isOn(1)};
         double sum = 0;
         for (int i = 0; i < 2; i++) {
-            boolean on = Net.isOn(i), up = links.optJSONObject(i).optBoolean("online");
+            boolean up = links.optJSONObject(i).optBoolean("online");
             anyOnline |= up;
             if (up) online++;
-            if (!on || running == null && !testing) speed[i] = 0;
+            if (!on[i] || running == null && !testing) speed[i] = 0;
             sum += speed[i];
-            boolean trouble = on && !(up && Net.works(i));
-            set(status[i], !trouble ? Words.speed(speed[i], mbps) + " " + name : up ? "No internet" : i == Core.WIFI ? "Not connected" : "Not available");
-            status[i].setClickable(on && !up);
-            status[i].setPaintFlags(on && !up ? status[i].getPaintFlags() | Paint.UNDERLINE_TEXT_FLAG : status[i].getPaintFlags() & ~Paint.UNDERLINE_TEXT_FLAG);
+            boolean trouble = on[i] && !(up && Net.works(i));
+            set(status[i], !on[i] ? "Off" : !trouble ? Words.speed(speed[i], mbps) + " " + name : up ? "No internet" : i == Core.WIFI ? "Not connected" : "Not available");
+            status[i].setClickable(on[i] && !up);
+            status[i].setPaintFlags(on[i] && !up ? status[i].getPaintFlags() | Paint.UNDERLINE_TEXT_FLAG : status[i].getPaintFlags() & ~Paint.UNDERLINE_TEXT_FLAG);
         }
-        speeds.set(sum == 0 ? 0 : (float) (speed[Core.MOBILE] / sum), sum == 0 ? 0 : (float) (speed[Core.WIFI] / sum), 0);
         boolean busy = running != null || testing;
-        if (allOff) {
-            number("0.0");
-            set(unit, "No connection on");
-        } else if (!busy && tested != null && sum == 0) {
-            number(Words.speed(tested.optDouble("mbps") * 1.25e5, mbps));
-            set(unit, name + " tested, used " + Words.size(tested.optDouble("used")));
-        } else {
-            number(Words.speed(sum, mbps));
-            set(unit, online > 1 ? name + " together" : name);
-        }
+        number(Words.speed(sum, mbps));
+        set(unit, online > 1 ? name + " together" : name);
         set(test, testing ? "Testing" : "Test speed");
         Look.enable(test, !busy && anyOnline);
+        set(result, tested == null ? "Takes 6 seconds and uses up to 80 MB per connection, including mobile data."
+                : Words.speed(tested.optDouble("mbps") * 1.25e5, mbps) + " " + name + " together, using " + Words.size(tested.optDouble("used")) + " of data");
 
         // The running download, or else the one paused last.
         JSONObject e = running == null ? null : DownloadService.find(entries, job);
@@ -526,23 +595,33 @@ public final class MainActivity extends Activity {
             if (x.optString("state").equals("paused") && (e == null || x.optLong("when") > e.optLong("when"))) e = x;
         }
         current = e == null ? -1 : e.optLong("id");
-        now.setVisibility(e == null ? View.GONE : View.VISIBLE);
+        pause.setVisibility(e == null ? View.GONE : View.VISIBLE);
+        cancel.setVisibility(e == null ? View.GONE : View.VISIBLE);
         if (e != null) {
             boolean stopping = running != null && running.optBoolean("stopping"), paused = running == null;
             set(file, e.optString("name"));
-            progress.file(e);
-            set(pause, paused ? "Resume" : "Pause");
+            pause.set(paused ? Parts.Glyph.PLAY : Parts.Glyph.PAUSE, paused ? "Resume" : "Pause");
             Look.enable(pause, !stopping);
             Look.enable(cancel, !stopping);
             String amount = Words.progress(e, 0);
             set(line, stopping ? "Stopping" : allOff ? "No connection on" : paused ? (e.optLong("total") > 0 ? amount + ", paused" : "Paused") : !anyOnline ? "Waiting for a connection" : Words.progress(e, sum));
+        } else {
+            set(file, "Ready");
+            set(line, allOff ? "Switch on a connection to start" : "Paste a link and it fills up here");
         }
+        fill(e, on);
         news.setTextColor(message == null ? look.soft : look.ink);
         set(news, message != null ? message.optString("text") : "Saves to your Downloads folder");
 
+        finished = false;
+        for (int i = 0; i < entries.length(); i++) {
+            String state = entries.optJSONObject(i).optString("state");
+            finished |= state.equals("done") || state.equals("cancelled");
+        }
+        clear.setVisibility(finished && !inSettings ? View.VISIBLE : View.GONE);
         empty.setVisibility(entries.length() == 0 ? View.VISIBLE : View.GONE);
         while (rows.size() > entries.length()) {
-            list.removeView((View) rows.remove(rows.size() - 1).view.getParent());
+            list.removeView(rows.remove(rows.size() - 1).view);
         }
         for (int i = 0; i < entries.length(); i++) {
             if (i == rows.size()) rows.add(new Row());
@@ -550,10 +629,23 @@ public final class MainActivity extends Activity {
         }
     }
 
+    /** Fills the vessel with this file, or with a little of each connection at rest. */
+    private void fill(JSONObject e, boolean[] on) {
+        double total = e == null ? 0 : e.optDouble("total");
+        if (total <= 0) {
+            boolean phone = on[Core.MOBILE], wifi = on[Core.WIFI];
+            flow.set(speed, on, phone || wifi ? Flow.REST : 0, phone && wifi ? 0.5f : phone ? 1 : 0);
+            return;
+        }
+        JSONArray got = e.optJSONArray("got");
+        double phone = got == null ? 0 : got.optDouble(0), wifi = got == null ? 0 : got.optDouble(1);
+        flow.set(speed, on, (float) Math.min(1, e.optDouble("done") / total), phone + wifi > 0 ? (float) (phone / (phone + wifi)) : got == null ? -1 : 0.5f);
+    }
+
     /** Shows the big number, smaller if it would not fit. */
     private void number(String s) {
         set(total, s);
-        float room = total.getWidth(), size = Look.SPEED * look.dp;
+        float room = total.getWidth() - look.px(4), size = Look.SPEED * look.dp;
         if (room <= 0) return;
         Paint p = new Paint(total.getPaint());
         p.setTextSize(size);
@@ -583,7 +675,7 @@ public final class MainActivity extends Activity {
         JSONObject e;
 
         Row() {
-            LinearLayout words = column(), whole = column();
+            LinearLayout words = column();
             oneLine(name);
             detail.setMaxLines(3);
             detail.setEllipsize(TextUtils.TruncateAt.END);
@@ -591,18 +683,14 @@ public final class MainActivity extends Activity {
             words.addView(detail, margins(WRAP, WRAP, 0, 5));
             words.addView(bar, margins(FILL, look.px(Look.FILE_BAR), 0, 8));
             LinearLayout.LayoutParams p = rest();
-            p.setMargins(0, look.px(12), look.px(8), look.px(12));
+            p.setMargins(0, look.px(10), look.px(8), look.px(10));
             view.addView(words, p);
             view.addView(again);
             view.addView(main, new LinearLayout.LayoutParams(look.px(Look.TOUCH), look.px(Look.TOUCH)));
             view.addView(more, new LinearLayout.LayoutParams(look.px(Look.TOUCH), look.px(Look.TOUCH)));
             main.setOnClickListener(v -> press());
             more.setOnClickListener(this::menu);
-            View rule = new View(MainActivity.this);
-            rule.setBackgroundColor(look.divider);
-            whole.addView(view);
-            whole.addView(rule, new LinearLayout.LayoutParams(FILL, Math.max(1, look.px(1))));
-            list.addView(whole);
+            list.addView(view);
         }
 
         String state() {
@@ -616,6 +704,7 @@ public final class MainActivity extends Activity {
             name.setTextColor(state().equals("cancelled") ? look.soft : look.ink);
             set(detail, Words.state(e));
             bar.file(e);
+            bar.setVisibility(done || state().equals("cancelled") || e.optLong("total") <= 0 ? View.GONE : View.VISIBLE);
             again.setVisibility(bad ? View.VISIBLE : View.GONE);
             again.setContentDescription("Try again " + e.optString("name"));
             main.setVisibility(bad ? View.GONE : View.VISIBLE);
